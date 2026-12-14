@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Module, OnModuleInit, Param, Post, Query, Req, Res, BadRequestException, ForbiddenException } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Module, OnModuleInit, Param, Post, Query, Req, Res, BadRequestException, ForbiddenException, InternalServerErrorException } from '@nestjs/common';
 import { Response, Request } from 'express';
 import ExcelJS from 'exceljs';
 import { Database } from '../core/database';
@@ -329,48 +329,54 @@ export class AttendanceController implements OnModuleInit {
       where.status = status;
     }
 
-    const records = await this.db.attendance.findMany({
-      where,
-      orderBy: { checkInAt: 'desc' },
-      take: 1000
-    });
+    try {
+      const records = await this.db.attendance.findMany({
+        where,
+        take: 1000
+      });
 
-    const userIds = Array.from(new Set(records.map(r => r.userId).filter(Boolean)));
-    const users = userIds.length
-      ? await this.db.user.findMany({
-          where: { id: { in: userIds } },
-          select: {
-            id: true,
-            name: true,
-            email: true,
-            avatarUrl: true,
-            avatarColor: true,
-            role: { select: { id: true, name: true, systemKey: true } }
-          }
-        })
-      : [];
-    const userMap = new Map(users.map(u => [u.id, u]));
+      records.sort((x, y) => new Date(y.checkInAt).getTime() - new Date(x.checkInAt).getTime());
 
-    return records.map(r => {
-      const user = userMap.get(r.userId) ?? {
-        id: r.userId,
-        name: 'Former Employee',
-        email: '-',
-        avatarUrl: null,
-        avatarColor: '#64748b',
-        role: { id: '', name: 'Employee', systemKey: null }
-      };
-      const isDev = isSpecialDeveloperUser(user);
-      const displayStatus = isDev ? 'PRESENT' : r.status;
-      return {
-        ...r,
-        user,
-        status: displayStatus,
-        workingHours: calculateWorkingHours(r.checkInAt, r.checkOutAt),
-        formattedCheckIn: formatTime(r.checkInAt),
-        formattedCheckOut: formatTime(r.checkOutAt),
-      };
-    });
+      const userIds = Array.from(new Set(records.map(r => r.userId).filter(Boolean)));
+      const users = userIds.length
+        ? await this.db.user.findMany({
+            where: { id: { in: userIds } },
+            select: {
+              id: true,
+              name: true,
+              email: true,
+              avatarUrl: true,
+              avatarColor: true,
+              role: { select: { id: true, name: true, systemKey: true } }
+            }
+          })
+        : [];
+      const userMap = new Map(users.map(u => [u.id, u]));
+
+      return records.map(r => {
+        const user = userMap.get(r.userId) ?? {
+          id: r.userId,
+          name: 'Former Employee',
+          email: '-',
+          avatarUrl: null,
+          avatarColor: '#64748b',
+          role: { id: '', name: 'Employee', systemKey: null }
+        };
+        const isDev = isSpecialDeveloperUser(user);
+        const displayStatus = isDev ? 'PRESENT' : r.status;
+        return {
+          ...r,
+          user,
+          status: displayStatus,
+          workingHours: calculateWorkingHours(r.checkInAt, r.checkOutAt),
+          formattedCheckIn: formatTime(r.checkInAt),
+          formattedCheckOut: formatTime(r.checkOutAt),
+        };
+      });
+    } catch (err: any) {
+      console.error('[AttendanceController.list] Error:', err);
+      throw new InternalServerErrorException(`Attendance list failed: ${err?.code || err?.message || 'Unknown error'}`);
+    }
   }
 
   @Get('archive-status')
@@ -476,10 +482,12 @@ export class AttendanceController implements OnModuleInit {
       where.date = { gte: firstDay };
     }
 
+    try {
     const records = await this.db.attendance.findMany({
-      where,
-      orderBy: { checkInAt: 'desc' }
+      where
     });
+
+    records.sort((x, y) => new Date(y.checkInAt).getTime() - new Date(x.checkInAt).getTime());
 
     const userIds = Array.from(new Set(records.map(r => r.userId).filter(Boolean)));
     const users = userIds.length
@@ -620,6 +628,10 @@ export class AttendanceController implements OnModuleInit {
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
     res.setHeader('Content-Length', String(out.byteLength));
     res.send(out);
+    } catch (err: any) {
+      console.error('[AttendanceController.export] Error:', err);
+      throw new InternalServerErrorException(`Attendance export failed: ${err?.code || err?.message || 'Unknown error'}`);
+    }
   }
 }
 
