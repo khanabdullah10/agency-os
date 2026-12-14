@@ -331,8 +331,14 @@ export class AttendanceController implements OnModuleInit {
 
     const records = await this.db.attendance.findMany({
       where,
-      include: {
-        user: {
+      orderBy: { checkInAt: 'desc' },
+      take: 1000
+    });
+
+    const userIds = Array.from(new Set(records.map(r => r.userId).filter(Boolean)));
+    const users = userIds.length
+      ? await this.db.user.findMany({
+          where: { id: { in: userIds } },
           select: {
             id: true,
             name: true,
@@ -341,17 +347,24 @@ export class AttendanceController implements OnModuleInit {
             avatarColor: true,
             role: { select: { id: true, name: true, systemKey: true } }
           }
-        }
-      },
-      orderBy: { checkInAt: 'desc' },
-      take: 1000
-    });
+        })
+      : [];
+    const userMap = new Map(users.map(u => [u.id, u]));
 
     return records.map(r => {
-      const isDev = isSpecialDeveloperUser(r.user);
+      const user = userMap.get(r.userId) ?? {
+        id: r.userId,
+        name: 'Former Employee',
+        email: '-',
+        avatarUrl: null,
+        avatarColor: '#64748b',
+        role: { id: '', name: 'Employee', systemKey: null }
+      };
+      const isDev = isSpecialDeveloperUser(user);
       const displayStatus = isDev ? 'PRESENT' : r.status;
       return {
         ...r,
+        user,
         status: displayStatus,
         workingHours: calculateWorkingHours(r.checkInAt, r.checkOutAt),
         formattedCheckIn: formatTime(r.checkInAt),
@@ -465,17 +478,22 @@ export class AttendanceController implements OnModuleInit {
 
     const records = await this.db.attendance.findMany({
       where,
-      include: {
-        user: {
+      orderBy: { checkInAt: 'desc' }
+    });
+
+    const userIds = Array.from(new Set(records.map(r => r.userId).filter(Boolean)));
+    const users = userIds.length
+      ? await this.db.user.findMany({
+          where: { id: { in: userIds } },
           select: {
+            id: true,
             name: true,
             email: true,
             role: { select: { name: true } }
           }
-        }
-      },
-      orderBy: { checkInAt: 'desc' }
-    });
+        })
+      : [];
+    const userMap = new Map(users.map(u => [u.id, u]));
 
     const workbook = new ExcelJS.Workbook();
     workbook.creator = 'MAD O MEDIA • Agency OS';
@@ -532,24 +550,25 @@ export class AttendanceController implements OnModuleInit {
     // Add rows
     records.forEach((r, idx) => {
       const isEven = idx % 2 === 0;
-      const isDev = isSpecialDeveloperUser(r.user);
+      const user = userMap.get(r.userId);
+      const isDev = isSpecialDeveloperUser(user);
       const effectiveStatus = isDev ? 'PRESENT' : r.status;
-      const coords = r.latitude && r.longitude ? `${r.latitude.toFixed(6)}, ${r.longitude.toFixed(6)}` : '-';
-      const outCoords = r.outLatitude && r.outLongitude ? `${r.outLatitude.toFixed(6)}, ${r.outLongitude.toFixed(6)}` : '-';
+      const coords = r.latitude != null && r.longitude != null ? `${Number(r.latitude).toFixed(6)}, ${Number(r.longitude).toFixed(6)}` : '-';
+      const outCoords = r.outLatitude != null && r.outLongitude != null ? `${Number(r.outLatitude).toFixed(6)}, ${Number(r.outLongitude).toFixed(6)}` : '-';
       const workHours = calculateWorkingHours(r.checkInAt, r.checkOutAt);
 
       const row = worksheet.addRow({
         date: r.date,
-        name: r.user.name,
-        email: r.user.email,
-        role: r.user.role?.name || 'Employee',
+        name: user?.name || 'Former Employee',
+        email: user?.email || '-',
+        role: user?.role?.name || 'Employee',
         status: effectiveStatus,
         checkInTime: formatTime(r.checkInAt),
         checkOutTime: formatTime(r.checkOutAt),
         workingHours: workHours,
         address: r.address || '-',
         coords,
-        accuracy: r.accuracy ? `${Math.round(r.accuracy)} m` : '-',
+        accuracy: r.accuracy != null ? `${Math.round(Number(r.accuracy))} m` : '-',
         outAddress: r.outAddress || '-',
         outCoords,
         ipAddress: r.ipAddress || '-',
@@ -595,11 +614,12 @@ export class AttendanceController implements OnModuleInit {
       : `Mad_O_Media_Attendance_Report_${todayStr}.xlsx`;
 
     const buffer = await workbook.xlsx.writeBuffer();
+    const out = Buffer.from(buffer);
 
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
-    res.setHeader('Content-Length', buffer.byteLength);
-    res.send(Buffer.from(buffer));
+    res.setHeader('Content-Length', String(out.byteLength));
+    res.send(out);
   }
 }
 

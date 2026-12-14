@@ -97,7 +97,7 @@ export function AttendanceView() {
     return q ? `?${q}` : '';
   }, [dateFilter, statusFilter, showOlderOnly]);
 
-  const { data: records, loading: loadingList } = useResource<AttendanceRecord[]>(`/attendance/list${listQuery}`);
+  const { data: records, error: listError, loading: loadingList } = useResource<AttendanceRecord[]>(`/attendance/list${listQuery}`);
 
   // Browser Geolocation Helper
   const getLiveLocation = (): Promise<{ lat: number; lng: number; acc: number; address: string }> => {
@@ -190,21 +190,47 @@ export function AttendanceView() {
     }
   };
 
-  const handleExportExcel = (range = 'all') => {
-    const url = `/api/attendance/export?range=${range}`;
-    const link = document.createElement('a');
-    link.href = url;
-    link.setAttribute('download', range === 'olderThan90Days' ? 'Attendance_Archive_90Days.xlsx' : 'Attendance_Report.xlsx');
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+  const handleExportExcel = async (range = 'all') => {
+    const url = `/api/attendance/export?range=${encodeURIComponent(range)}`;
+    const fallbackName = range === 'olderThan90Days' ? 'Attendance_Archive_90Days.xlsx' : 'Attendance_Report.xlsx';
+    const toastId = toast.loading('Generating Excel sheet...');
+    try {
+      const res = await fetch(url, {
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { 'X-Agency-Request': '1' },
+      });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => null);
+        throw new Error(errData?.message || `Export failed (HTTP ${res.status})`);
+      }
+      const blob = await res.blob();
+      const disposition = res.headers.get('Content-Disposition') || '';
+      const match = disposition.match(/filename="?([^";]+)"?/i);
+      const filename = match?.[1] || fallbackName;
 
-    if (range === 'olderThan90Days') {
-      setHasDownloaded(true);
+      const blobUrl = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = blobUrl;
+      link.setAttribute('download', filename);
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
+
+      if (range === 'olderThan90Days') {
+        setHasDownloaded(true);
+      }
+      toast.success('Excel sheet downloaded', {
+        id: toastId,
+        description: `${filename} has been saved.`,
+      });
+    } catch (err: any) {
+      toast.error('Excel export failed', {
+        id: toastId,
+        description: err?.message || 'Could not download attendance spreadsheet.',
+      });
     }
-    toast.success('Generating Excel sheet...', {
-      description: 'Your verified attendance spreadsheet is downloading.'
-    });
   };
 
   const handleFlushArchive = async () => {
@@ -570,6 +596,13 @@ export function AttendanceView() {
         {loadingList ? (
           <div className="p-12 text-center">
             <Loading />
+          </div>
+        ) : listError ? (
+          <div className="p-12 text-center">
+            <Empty
+              title="Could not load attendance records"
+              body={listError}
+            />
           </div>
         ) : !records || records.length === 0 ? (
           <div className="p-12 text-center">
