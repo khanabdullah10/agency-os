@@ -71,7 +71,7 @@ const nav = [
   { href: '/calendar', name: 'Calendar', icon: CalendarDays, permission: 'content.view', group: 'Workspace', color: '#f59e0b' }, // Amber
   { href: '/content', name: 'Content', icon: Layers3, permission: 'content.view', group: 'Workspace', color: '#10b981' }, // Emerald
   { href: '/tasks', name: 'Tasks', icon: CheckSquare2, permission: 'task.view', group: 'Workspace', color: '#6366f1' }, // Indigo
-  { href: '/records', name: 'Master Records', icon: FileSpreadsheet, permission: 'content.view', group: 'Workspace', color: '#0f9d58' }, // Sheets Green
+  { href: '/records', name: 'Social Media Calendar', icon: FileSpreadsheet, permission: 'content.view', group: 'Workspace', color: '#0f9d58' }, // Sheets Green
   { href: '/influencer-marketing', name: 'Influencer Marketing', icon: Users2, permission: 'content.view', group: 'Workspace', color: '#ec4899' }, // Magenta / Pink
   { href: '/approvals', name: 'Approvals', icon: CircleCheck, permission: 'content.view', group: 'Workspace', color: '#f43f5e' }, // Rose
   { href: '/chat', name: 'Messages', icon: MessageSquare, permission: 'chat.view', group: 'Studio', color: '#06b6d4' }, // Cyan

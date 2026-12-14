@@ -1,61 +1,33 @@
-import { Body, Controller, Delete, Get, Module, OnModuleInit, Param, Post, Put } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Module, OnModuleInit, Param, Post, Put, Res } from '@nestjs/common';
+import { Response } from 'express';
+import ExcelJS from 'exceljs';
 import { z } from 'zod';
 import { Database } from '../core/database';
 import { Access, CurrentActor } from '../core/security';
 import { Actor } from '../core/types';
 import fs from 'node:fs';
 import path from 'node:path';
+import { buildMasterRecordsWorkbook, MASTER_SEED_VERSION } from './master-records.seed';
 
-const defaultSheetData = {
-  activeTab: 'tab_1',
-  tabs: [
-    {
-      id: 'tab_1',
-      name: 'Master Records',
-      color: '#0f9d58',
-      rowCount: 50,
-      colCount: 20,
-      colWidths: {
-        A: 100,
-        B: 240,
-        C: 150,
-        D: 180,
-        E: 160,
-        F: 130,
-        G: 130,
-        H: 130,
-        I: 260,
-      },
-      data: {
-        A1: { v: 'Record #', bold: true, bg: '#f1f5f9', align: 'center' },
-        B1: { v: 'Task / Item Name', bold: true, bg: '#f1f5f9' },
-        C1: { v: 'Category', bold: true, bg: '#f1f5f9' },
-        D1: { v: 'Client / Account', bold: true, bg: '#f1f5f9' },
-        E1: { v: 'Assigned To', bold: true, bg: '#f1f5f9' },
-        F1: { v: 'Due Date', bold: true, bg: '#f1f5f9', align: 'center' },
-        G1: { v: 'Budget ($)', bold: true, bg: '#f1f5f9', align: 'right' },
-        H1: { v: 'Status', bold: true, bg: '#f1f5f9', align: 'center' },
-        I1: { v: 'Notes & Drive Links', bold: true, bg: '#f1f5f9' },
-      },
-    },
-    {
-      id: 'tab_2',
-      name: 'Client Deliverables',
-      color: '#3b82f6',
-      rowCount: 50,
-      colCount: 20,
-      colWidths: { A: 120, B: 240, C: 160, D: 140, E: 140, F: 200 },
-      data: {
-        A1: { v: 'Client Code', bold: true, bg: '#f1f5f9' },
-        B1: { v: 'Deliverable Title', bold: true, bg: '#f1f5f9' },
-        C1: { v: 'Platform', bold: true, bg: '#f1f5f9' },
-        D1: { v: 'Target Date', bold: true, bg: '#f1f5f9', align: 'center' },
-        E1: { v: 'Status', bold: true, bg: '#f1f5f9', align: 'center' },
-        F1: { v: 'Link / Reference', bold: true, bg: '#f1f5f9' },
-      },
-    },
-  ],
-};
+const defaultSheetData = buildMasterRecordsWorkbook();
+
+function colLetter(idx: number): string {
+  let letter = '';
+  let n = idx;
+  while (n >= 0) {
+    letter = String.fromCharCode((n % 26) + 65) + letter;
+    n = Math.floor(n / 26) - 1;
+  }
+  return letter;
+}
+
+function colIndex(col: string): number {
+  let index = 0;
+  for (let i = 0; i < col.length; i++) {
+    index = index * 26 + (col.charCodeAt(i) - 64);
+  }
+  return index - 1;
+}
 
 @Controller('sheets')
 export class SheetsController implements OnModuleInit {
@@ -80,7 +52,7 @@ export class SheetsController implements OnModuleInit {
         CREATE TABLE IF NOT EXISTS \`Spreadsheet\` (
           \`id\` VARCHAR(191) NOT NULL PRIMARY KEY,
           \`agencyId\` VARCHAR(191) NOT NULL,
-          \`title\` VARCHAR(191) NOT NULL DEFAULT 'Master Records',
+          \`title\` VARCHAR(191) NOT NULL DEFAULT 'Social Media Calendar',
           \`data\` LONGTEXT NOT NULL,
           \`updatedBy\` VARCHAR(191) NULL,
           \`createdAt\` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
@@ -128,13 +100,13 @@ export class SheetsController implements OnModuleInit {
       } catch {}
     }
 
-    // If still no spreadsheets exist for this agency, initialize default Master Records
+    // If still no spreadsheets exist for this agency, initialize default Social Media Calendar
     if (!items || items.length === 0) {
       const defaultId = 'sheet_master';
       const initial = {
         id: defaultId,
         agencyId: a.agencyId,
-        title: 'Master Records',
+        title: 'Social Media Calendar',
         data: JSON.stringify(defaultSheetData),
         updatedBy: a.name,
       };
@@ -157,7 +129,7 @@ export class SheetsController implements OnModuleInit {
       items = [{
         id: defaultId,
         agencyId: a.agencyId,
-        title: 'Master Records',
+        title: 'Social Media Calendar',
         updatedBy: a.name,
         updatedAt: new Date().toISOString(),
       }];
@@ -191,7 +163,7 @@ export class SheetsController implements OnModuleInit {
       record = {
         id: 'sheet_master',
         agencyId: a.agencyId,
-        title: 'Master Records',
+        title: 'Social Media Calendar',
         data: JSON.stringify(defaultSheetData),
         updatedBy: a.name,
         updatedAt: new Date().toISOString(),
@@ -222,7 +194,7 @@ export class SheetsController implements OnModuleInit {
       };
     }
 
-    let parsedData = defaultSheetData;
+    let parsedData: any = defaultSheetData;
     if (typeof record.data === 'string') {
       try {
         parsedData = JSON.parse(record.data);
@@ -233,14 +205,192 @@ export class SheetsController implements OnModuleInit {
       parsedData = record.data;
     }
 
+    // Automatically upgrade sheet_master to the latest Social Media Calendar workbook seed once
+    if (id === 'sheet_master' && (!parsedData?.seedVersion || Number(parsedData.seedVersion) < MASTER_SEED_VERSION)) {
+      const freshSeed = buildMasterRecordsWorkbook();
+      const now = new Date();
+      const dataString = JSON.stringify(freshSeed);
+      try {
+        await (this.db as any).$executeRawUnsafe(
+          'INSERT INTO `Spreadsheet` (id, agencyId, title, data, updatedBy, updatedAt) VALUES (?, ?, ?, ?, ?, ?) ' +
+          'ON DUPLICATE KEY UPDATE title = VALUES(title), data = VALUES(data), updatedBy = VALUES(updatedBy), updatedAt = VALUES(updatedAt)',
+          id,
+          a.agencyId,
+          'Social Media Calendar',
+          dataString,
+          a.name,
+          now
+        );
+      } catch {}
+      try {
+        fs.writeFileSync(
+          this.getFallbackFile(a.agencyId, id),
+          JSON.stringify({
+            id,
+            agencyId: a.agencyId,
+            title: 'Social Media Calendar',
+            data: freshSeed,
+            updatedBy: a.name,
+            updatedAt: now.toISOString(),
+          }),
+          'utf8'
+        );
+      } catch {}
+      return {
+        id,
+        agencyId: a.agencyId,
+        title: 'Social Media Calendar',
+        data: freshSeed,
+        updatedBy: a.name,
+        updatedAt: now.toISOString(),
+      };
+    }
+
+    const effectiveTitle = id === 'sheet_master' && record.title === 'Master Records'
+      ? 'Social Media Calendar'
+      : record.title;
+
     return {
       id: record.id,
       agencyId: record.agencyId,
-      title: record.title,
+      title: effectiveTitle,
       data: parsedData,
       updatedBy: record.updatedBy,
       updatedAt: record.updatedAt,
     };
+  }
+
+  @Post(':id/reset-master')
+  async resetMaster(@CurrentActor() a: Actor, @Param('id') id: string) {
+    this.access.internal(a);
+    const freshSeed = buildMasterRecordsWorkbook();
+    const now = new Date();
+    const dataString = JSON.stringify(freshSeed);
+    const title = id === 'sheet_master' ? 'Social Media Calendar' : 'Content Schedule';
+
+    try {
+      await (this.db as any).$executeRawUnsafe(
+        'INSERT INTO `Spreadsheet` (id, agencyId, title, data, updatedBy, updatedAt) VALUES (?, ?, ?, ?, ?, ?) ' +
+        'ON DUPLICATE KEY UPDATE title = VALUES(title), data = VALUES(data), updatedBy = VALUES(updatedBy), updatedAt = VALUES(updatedAt)',
+        id,
+        a.agencyId,
+        title,
+        dataString,
+        a.name,
+        now
+      );
+    } catch {}
+
+    try {
+      fs.writeFileSync(
+        this.getFallbackFile(a.agencyId, id),
+        JSON.stringify({
+          id,
+          agencyId: a.agencyId,
+          title,
+          data: freshSeed,
+          updatedBy: a.name,
+          updatedAt: now.toISOString(),
+        }),
+        'utf8'
+      );
+    } catch {}
+
+    return { id, title, data: freshSeed, updatedBy: a.name, updatedAt: now.toISOString(), ok: true };
+  }
+
+  @Get(':id/export')
+  async exportWorkbook(@CurrentActor() a: Actor, @Param('id') id: string, @Res() res: Response) {
+    this.access.internal(a);
+    const sheet = await this.get(a, id);
+    const wbData = sheet?.data || buildMasterRecordsWorkbook();
+    const tabs: any[] = Array.isArray(wbData?.tabs) ? wbData.tabs : [];
+
+    const workbook = new ExcelJS.Workbook();
+    workbook.creator = 'MAD O MEDIA • Agency OS';
+    workbook.lastModifiedBy = a.name;
+    workbook.created = new Date();
+    workbook.modified = new Date();
+
+    const usedNames = new Set<string>();
+    for (const tab of tabs) {
+      let safeName = String(tab.name || 'Sheet').replace(/[\\/*?:[\]]/g, '').slice(0, 31).trim() || 'Sheet';
+      let suffix = 2;
+      while (usedNames.has(safeName.toLowerCase())) {
+        const base = safeName.slice(0, 28);
+        safeName = `${base}_${suffix++}`;
+      }
+      usedNames.add(safeName.toLowerCase());
+
+      const ws = workbook.addWorksheet(safeName, {
+        views: [{ state: 'frozen', ySplit: 1 }],
+      });
+
+      const entries = Object.entries(tab.data || {}) as Array<[string, any]>;
+      let maxRow = 1;
+      let maxCol = 1;
+      for (const [key] of entries) {
+        const match = key.match(/^([A-Z]+)(\d+)$/);
+        if (!match) continue;
+        maxCol = Math.max(maxCol, colIndex(match[1]) + 1);
+        maxRow = Math.max(maxRow, Number(match[2]));
+      }
+
+      for (let c = 0; c < maxCol; c++) {
+        const colKey = colLetter(c);
+        const pxWidth = tab.colWidths?.[colKey] || 130;
+        ws.getColumn(c + 1).width = Math.max(10, Math.round(pxWidth / 7));
+      }
+
+      for (let r = 1; r <= maxRow; r++) {
+        const rowValues: any[] = [];
+        let hasContent = false;
+        for (let c = 0; c < maxCol; c++) {
+          const cell = tab.data?.[`${colLetter(c)}${r}`];
+          const val = cell?.v !== undefined && cell?.v !== null ? String(cell.v) : '';
+          if (val) hasContent = true;
+          rowValues.push(val);
+        }
+        if (!hasContent && r > 1) {
+          ws.addRow([]);
+          continue;
+        }
+        const excelRow = ws.addRow(rowValues);
+        if (r === 1) {
+          excelRow.height = 26;
+          excelRow.eachCell((cell) => {
+            cell.font = { name: 'Segoe UI', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F172A' } };
+            cell.alignment = { vertical: 'middle', horizontal: 'center' };
+          });
+        } else {
+          excelRow.height = 21;
+          excelRow.eachCell((cell, colNum) => {
+            const cData = tab.data?.[`${colLetter(colNum - 1)}${r}`];
+            cell.font = {
+              name: 'Segoe UI',
+              size: 10,
+              bold: Boolean(cData?.bold),
+              italic: Boolean(cData?.italic),
+            };
+            cell.alignment = {
+              vertical: 'middle',
+              horizontal: (cData?.align as any) || 'left',
+              wrapText: true,
+            };
+          });
+        }
+      }
+    }
+
+    const buffer = await workbook.xlsx.writeBuffer();
+    const out = Buffer.from(buffer);
+    const safeFile = String(sheet?.title || 'Master_Records').replace(/[^a-zA-Z0-9_-]+/g, '_');
+
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${safeFile}.xlsx"`);
+    res.setHeader('Content-Length', String(out.byteLength));
+    res.send(out);
   }
 
   @Put(':id')
@@ -251,7 +401,7 @@ export class SheetsController implements OnModuleInit {
       data: z.any(),
     }).parse(raw);
 
-    const title = body.title || 'Master Records';
+    const title = body.title || 'Social Media Calendar';
     const dataString = typeof body.data === 'string' ? body.data : JSON.stringify(body.data);
     const now = new Date();
 
