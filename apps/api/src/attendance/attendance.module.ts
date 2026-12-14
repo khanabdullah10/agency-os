@@ -115,6 +115,49 @@ function calculateWorkingHours(start?: Date | null, end?: Date | null): string {
   return `${hrs} hr${hrs === 1 ? '' : 's'} ${mins} min${mins === 1 ? '' : 's'}`;
 }
 
+function parseSafeDate(raw: unknown): Date | null {
+  if (!raw) return null;
+  if (raw instanceof Date) return Number.isNaN(raw.getTime()) ? null : raw;
+  const s = String(raw).trim();
+  if (!s || s.startsWith('0000-00-00')) return null;
+  const iso = s.includes('T')
+    ? (s.endsWith('Z') || /[+-]\d{2}:\d{2}$/.test(s) ? s : `${s}Z`)
+    : `${s.replace(' ', 'T')}Z`;
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+function parseSafeNumber(raw: unknown): number | null {
+  if (raw === null || raw === undefined || raw === '') return null;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : null;
+}
+
+function toMysqlUtcString(d: Date): string {
+  return d.toISOString().slice(0, 23).replace('T', ' ');
+}
+
+interface SafeAttendanceRow {
+  id: string;
+  agencyId: string;
+  userId: string;
+  date: string;
+  checkInAt: Date | null;
+  checkOutAt: Date | null;
+  status: string;
+  latitude: number | null;
+  longitude: number | null;
+  accuracy: number | null;
+  address: string | null;
+  ipAddress: string | null;
+  deviceInfo: string | null;
+  notes: string | null;
+  outLatitude: number | null;
+  outLongitude: number | null;
+  outAddress: string | null;
+  createdAt: Date | null;
+}
+
 @Controller('attendance')
 export class AttendanceController implements OnModuleInit {
   constructor(
@@ -290,6 +333,99 @@ export class AttendanceController implements OnModuleInit {
     return updated;
   }
 
+  /**
+   * Queries Attendance rows via raw SQL casting datetime/numeric columns to CHAR
+   * so corrupted/zero-date or out-of-range MySQL values never trigger Prisma P2020.
+   */
+  private async fetchAttendanceRowsSafe(filters: {
+    agencyId: string;
+    userId?: string;
+    from?: string;
+    to?: string;
+    status?: string;
+    olderThan?: Date;
+    limit?: number;
+  }): Promise<SafeAttendanceRow[]> {
+    const clauses: string[] = ['`agencyId` = ?'];
+    const params: any[] = [filters.agencyId];
+
+    if (filters.userId) {
+      clauses.push('`userId` = ?');
+      params.push(filters.userId);
+    }
+    if (filters.from) {
+      clauses.push('`date` >= ?');
+      params.push(filters.from);
+    }
+    if (filters.to) {
+      clauses.push('`date` <= ?');
+      params.push(filters.to);
+    }
+    if (filters.olderThan) {
+      clauses.push('`checkInAt` < ?');
+      params.push(toMysqlUtcString(filters.olderThan));
+    }
+    if (filters.status) {
+      clauses.push('`status` = ?');
+      params.push(filters.status);
+    }
+
+    const sql = `
+      SELECT
+        \`id\`,
+        \`agencyId\`,
+        \`userId\`,
+        \`date\`,
+        CAST(\`checkInAt\` AS CHAR) AS \`checkInAtRaw\`,
+        CAST(\`checkOutAt\` AS CHAR) AS \`checkOutAtRaw\`,
+        \`status\`,
+        CAST(\`latitude\` AS CHAR) AS \`latitudeRaw\`,
+        CAST(\`longitude\` AS CHAR) AS \`longitudeRaw\`,
+        CAST(\`accuracy\` AS CHAR) AS \`accuracyRaw\`,
+        \`address\`,
+        \`ipAddress\`,
+        \`deviceInfo\`,
+        \`notes\`,
+        CAST(\`outLatitude\` AS CHAR) AS \`outLatitudeRaw\`,
+        CAST(\`outLongitude\` AS CHAR) AS \`outLongitudeRaw\`,
+        \`outAddress\`,
+        CAST(\`createdAt\` AS CHAR) AS \`createdAtRaw\`
+      FROM \`Attendance\`
+      WHERE ${clauses.join(' AND ')}
+    `;
+
+    const rawRows: any[] = await (this.db as any).$queryRawUnsafe(sql, ...params);
+
+    const parsed: SafeAttendanceRow[] = rawRows.map(r => ({
+      id: String(r.id),
+      agencyId: String(r.agencyId),
+      userId: String(r.userId),
+      date: String(r.date || ''),
+      checkInAt: parseSafeDate(r.checkInAtRaw),
+      checkOutAt: parseSafeDate(r.checkOutAtRaw),
+      status: String(r.status || 'PRESENT'),
+      latitude: parseSafeNumber(r.latitudeRaw),
+      longitude: parseSafeNumber(r.longitudeRaw),
+      accuracy: parseSafeNumber(r.accuracyRaw),
+      address: r.address ?? null,
+      ipAddress: r.ipAddress ?? null,
+      deviceInfo: r.deviceInfo ?? null,
+      notes: r.notes ?? null,
+      outLatitude: parseSafeNumber(r.outLatitudeRaw),
+      outLongitude: parseSafeNumber(r.outLongitudeRaw),
+      outAddress: r.outAddress ?? null,
+      createdAt: parseSafeDate(r.createdAtRaw),
+    }));
+
+    parsed.sort((x, y) => {
+      const ty = y.checkInAt ? y.checkInAt.getTime() : 0;
+      const tx = x.checkInAt ? x.checkInAt.getTime() : 0;
+      return ty - tx;
+    });
+
+    return filters.limit ? parsed.slice(0, filters.limit) : parsed;
+  }
+
   @Get('list')
   async list(
     @CurrentActor() a: Actor,
@@ -301,41 +437,21 @@ export class AttendanceController implements OnModuleInit {
   ) {
     this.access.internal(a);
     const canManage = isAdminOrSuperAdmin(a) || has(a, 'employee.manage');
-
-    const where: any = {
-      agencyId: a.agencyId,
-    };
-
-    if (!canManage) {
-      // Regular employees can only view their own attendance
-      where.userId = a.id;
-    } else if (userId) {
-      where.userId = userId;
-    }
-
-    if (from || to) {
-      where.date = {
-        ...(from ? { gte: from } : {}),
-        ...(to ? { lte: to } : {})
-      };
-    }
-
-    if (olderThan90Days === 'true') {
-      const cutoff90 = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);
-      where.checkInAt = { lt: cutoff90 };
-    }
-
-    if (status) {
-      where.status = status;
-    }
+    const targetUserId = !canManage ? a.id : (userId || undefined);
+    const olderThan = olderThan90Days === 'true'
+      ? new Date(Date.now() - 90 * 24 * 60 * 60 * 1000)
+      : undefined;
 
     try {
-      const records = await this.db.attendance.findMany({
-        where,
-        take: 1000
+      const records = await this.fetchAttendanceRowsSafe({
+        agencyId: a.agencyId,
+        userId: targetUserId,
+        from: from || undefined,
+        to: to || undefined,
+        status: status || undefined,
+        olderThan,
+        limit: 1000,
       });
-
-      records.sort((x, y) => new Date(y.checkInAt).getTime() - new Date(x.checkInAt).getTime());
 
       const userIds = Array.from(new Set(records.map(r => r.userId).filter(Boolean)));
       const users = userIds.length
@@ -384,7 +500,7 @@ export class AttendanceController implements OnModuleInit {
     this.access.internal(a);
     const cutoff90 = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);
 
-    const [totalCount, olderThan90DaysCount, oldestRecord] = await Promise.all([
+    const [totalCount, olderThan90DaysCount, oldestRows] = await Promise.all([
       this.db.attendance.count({ where: { agencyId: a.agencyId } }),
       this.db.attendance.count({
         where: {
@@ -392,17 +508,16 @@ export class AttendanceController implements OnModuleInit {
           checkInAt: { lt: cutoff90 }
         }
       }),
-      this.db.attendance.findFirst({
-        where: { agencyId: a.agencyId },
-        orderBy: { checkInAt: 'asc' },
-        select: { date: true, checkInAt: true }
-      })
+      (this.db as any).$queryRawUnsafe(
+        'SELECT `date` FROM `Attendance` WHERE `agencyId` = ? ORDER BY `date` ASC LIMIT 1',
+        a.agencyId
+      ) as Promise<Array<{ date: string }>>
     ]);
 
     return {
       totalCount,
       olderThan90DaysCount,
-      oldestRecordDate: oldestRecord?.date || null,
+      oldestRecordDate: oldestRows?.[0]?.date || null,
       hasArchive: olderThan90DaysCount > 0,
       cutoffDate: cutoff90.toISOString().slice(0, 10),
       isSuperAdmin: a.isSuperAdmin
@@ -470,24 +585,24 @@ export class AttendanceController implements OnModuleInit {
       userId = a.id; // Enforce self-export for employees
     }
 
-    const where: any = { agencyId: a.agencyId };
-    if (userId) where.userId = userId;
+    const targetUserId = !canManage ? a.id : (userId || undefined);
+    let fromDate: string | undefined;
+    let olderThan: Date | undefined;
 
     if (range === 'olderThan90Days') {
-      const cutoff90 = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);
-      where.checkInAt = { lt: cutoff90 };
+      olderThan = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);
     } else if (range === 'month') {
       const now = new Date();
-      const firstDay = new Date(now.getFullYear(), now.getMonth(), 1).toISOString().slice(0, 10);
-      where.date = { gte: firstDay };
+      fromDate = new Date(now.getFullYear(), now.getMonth(), 1).toISOString().slice(0, 10);
     }
 
     try {
-    const records = await this.db.attendance.findMany({
-      where
+    const records = await this.fetchAttendanceRowsSafe({
+      agencyId: a.agencyId,
+      userId: targetUserId,
+      from: fromDate,
+      olderThan,
     });
-
-    records.sort((x, y) => new Date(y.checkInAt).getTime() - new Date(x.checkInAt).getTime());
 
     const userIds = Array.from(new Set(records.map(r => r.userId).filter(Boolean)));
     const users = userIds.length
