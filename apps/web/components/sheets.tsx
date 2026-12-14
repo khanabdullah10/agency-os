@@ -484,6 +484,7 @@ export function SpreadsheetView() {
 
   // Popovers & Modals
   const [showTemplates, setShowTemplates] = useState(false);
+  const [templatesAnchor, setTemplatesAnchor] = useState<{ top: number; left: number } | null>(null);
   const [showColorPicker, setShowColorPicker] = useState<'text' | 'bg' | null>(null);
   const [colorPickerAnchor, setColorPickerAnchor] = useState<{ top: number; left: number } | null>(null);
 
@@ -1770,11 +1771,11 @@ export function SpreadsheetView() {
     >
       {/* 1. TOP HEADER & ACTION BAR */}
       <div
-        className={`px-3 sm:px-4 py-2.5 flex items-center justify-between gap-2 border-b shrink-0 ${
+        className={`px-3 sm:px-4 py-2.5 flex flex-col md:flex-row md:items-center md:justify-between gap-2.5 border-b shrink-0 ${
           isDark ? 'bg-[#12161f] border-zinc-800' : 'bg-gradient-to-r from-stone-50 via-white to-emerald-50/40 border-stone-200'
         }`}
       >
-        <div className="flex items-center gap-2.5 min-w-0">
+        <div className="flex items-center gap-2.5 min-w-0 w-full md:w-auto">
           <div
             className="flex items-center justify-center h-9 w-9 rounded-xl shadow-xs shrink-0 text-white"
             style={{
@@ -1784,8 +1785,8 @@ export function SpreadsheetView() {
             <FileSpreadsheet size={18} />
           </div>
 
-          <div className="flex flex-col min-w-0">
-            <div className="flex items-center gap-2">
+          <div className="flex flex-col min-w-0 flex-1">
+            <div className="flex items-center gap-2 min-w-0">
               {isEditingTitle ? (
                 <input
                   type="text"
@@ -1810,7 +1811,7 @@ export function SpreadsheetView() {
                 <h1
                   onClick={() => setIsEditingTitle(true)}
                   title="Click to rename workbook"
-                  className="text-sm sm:text-base font-bold tracking-tight hover:opacity-80 cursor-pointer flex items-center gap-1.5 truncate"
+                  className="text-sm sm:text-base font-bold tracking-tight hover:opacity-80 cursor-pointer flex items-center gap-1.5 min-w-0"
                 >
                   <span className="truncate">{title}</span>
                   <Pencil size={11} className="text-zinc-400 shrink-0" />
@@ -1838,29 +1839,33 @@ export function SpreadsheetView() {
               />
               <span className="font-semibold text-stone-700 dark:text-zinc-200 truncate">{currentTab.name}</span>
               {currentTab.isLocked && (
-                <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[10px] font-semibold bg-amber-500/15 text-amber-500 border border-amber-500/30">
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[10px] font-semibold bg-amber-500/15 text-amber-500 border border-amber-500/30 shrink-0">
                   <Lock size={10} /> Locked
                 </span>
               )}
-              <span>•</span>
-              <span>{workbook.tabs.length} sheets</span>
-              <span className="hidden sm:inline">•</span>
-              <span className="hidden sm:inline">Click status cells for dropdowns</span>
+              <span className="shrink-0">•</span>
+              <span className="shrink-0">{workbook.tabs.length} sheets</span>
+              <span className="hidden sm:inline shrink-0">•</span>
+              <span className="hidden sm:inline truncate">Click status cells for dropdowns</span>
             </div>
           </div>
         </div>
 
-        {/* Top-Right Action Controls */}
-        <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
+        {/* Action Controls (Swipeable row on mobile, wrapped/right-aligned on desktop) */}
+        <div
+          className="flex items-center gap-1.5 w-full md:w-auto overflow-x-auto md:overflow-visible md:flex-wrap md:justify-end scrollbar-none pb-0.5 md:pb-0"
+          style={{ WebkitOverflowScrolling: 'touch' }}
+        >
           {/* Primary "+ Add Record" CTA */}
           <button
             type="button"
             onClick={handleOpenAddRecord}
             disabled={currentTab.isLocked}
-            className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-semibold rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white shadow-xs transition-all active:scale-95 disabled:opacity-40 cursor-pointer"
+            className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-semibold rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white shadow-xs transition-all active:scale-95 disabled:opacity-40 cursor-pointer shrink-0"
           >
             <Plus size={14} />
-            <span className="hidden sm:inline">Add Record</span>
+            <span>Add</span>
+            <span className="hidden sm:inline">Record</span>
           </button>
 
           {/* Customize Dropdowns Button */}
@@ -1868,7 +1873,7 @@ export function SpreadsheetView() {
             type="button"
             onClick={() => setDropdownEditorCol(parseCellCoord(selectedCell).col)}
             title="Add, edit, or customize column dropdowns"
-            className={`flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-all cursor-pointer ${
+            className={`flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-all cursor-pointer shrink-0 ${
               isDark
                 ? 'bg-zinc-800 hover:bg-zinc-700 border-zinc-700 text-zinc-200'
                 : 'bg-white hover:bg-stone-100 border-stone-300 text-stone-700'
@@ -1879,7 +1884,7 @@ export function SpreadsheetView() {
           </button>
 
           {/* Search Toggle */}
-          <div className="relative">
+          <div className="relative shrink-0">
             {showSearch ? (
               <div
                 className={`flex items-center gap-1 rounded-lg px-2 py-1 border ${
@@ -1921,14 +1926,25 @@ export function SpreadsheetView() {
           </div>
 
           {/* Templates / Restore Master */}
-          <div className="relative">
+          <div className="relative shrink-0">
             <button
               onClick={(e) => {
                 e.stopPropagation();
-                setShowTemplates((v) => !v);
+                if (showTemplates) {
+                  setShowTemplates(false);
+                  setTemplatesAnchor(null);
+                } else {
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const menuW = 288;
+                  setTemplatesAnchor({
+                    top: rect.bottom + 6,
+                    left: Math.max(8, Math.min(rect.right - menuW, window.innerWidth - menuW - 8)),
+                  });
+                  setShowTemplates(true);
+                }
               }}
               title="Templates & Master Reset"
-              className={`flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-all cursor-pointer ${
+              className={`flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-all cursor-pointer shrink-0 ${
                 isDark
                   ? 'bg-zinc-800 hover:bg-zinc-700 border-zinc-700 text-zinc-200'
                   : 'bg-white hover:bg-stone-100 border-stone-300 text-stone-700'
@@ -1938,48 +1954,12 @@ export function SpreadsheetView() {
               <span className="hidden lg:inline">Templates</span>
               <ChevronDown size={11} />
             </button>
-
-            {showTemplates && (
-              <>
-                <div className="fixed inset-0 z-40" onClick={() => setShowTemplates(false)} />
-                <div
-                  onClick={(e) => e.stopPropagation()}
-                  className={`absolute right-0 mt-1.5 w-72 rounded-xl border shadow-2xl z-50 p-2 ${
-                    isDark ? 'bg-[#181b22] border-zinc-700' : 'bg-white border-stone-200'
-                  }`}
-                >
-                  <div className="text-[10px] font-bold uppercase tracking-wider px-2 py-1 text-zinc-400">
-                    Add Tab From Template
-                  </div>
-                  {Object.entries(TEMPLATES).map(([k, t]) => (
-                    <button
-                      key={k}
-                      onClick={() => handleLoadTemplate(k)}
-                      className={`w-full text-left px-2.5 py-2 rounded-lg transition-colors group ${
-                        isDark ? 'hover:bg-zinc-800' : 'hover:bg-stone-100'
-                      }`}
-                    >
-                      <div className="text-xs font-semibold group-hover:text-emerald-500">{t.title}</div>
-                      <div className="text-[10px] text-zinc-400 line-clamp-1">{t.desc}</div>
-                    </button>
-                  ))}
-                  <div className="h-px bg-stone-200 dark:bg-zinc-800 my-1.5" />
-                  <button
-                    onClick={handleRestoreMasterSchedule}
-                    className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-amber-500/10 text-amber-600 dark:text-amber-400 transition-colors flex items-center gap-2 text-xs font-semibold"
-                  >
-                    <RotateCcw size={13} />
-                    <span>Restore Default Social Media Calendar</span>
-                  </button>
-                </div>
-              </>
-            )}
           </div>
 
           {/* CSV Import */}
           <label
             title="Import CSV into current tab"
-            className={`cursor-pointer flex items-center gap-1 px-2 py-1.5 text-xs font-medium rounded-lg border transition-all ${
+            className={`cursor-pointer flex items-center gap-1 px-2 py-1.5 text-xs font-medium rounded-lg border transition-all shrink-0 ${
               isDark
                 ? 'bg-zinc-800 hover:bg-zinc-700 border-zinc-700 text-zinc-200'
                 : 'bg-white hover:bg-stone-100 border-stone-300 text-stone-700'
@@ -1995,7 +1975,7 @@ export function SpreadsheetView() {
             onClick={handleExportXlsx}
             disabled={exportingXlsx}
             title="Download all sheets as Excel (.xlsx)"
-            className={`flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-all cursor-pointer disabled:opacity-50 ${
+            className={`flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-all cursor-pointer disabled:opacity-50 shrink-0 ${
               isDark
                 ? 'bg-zinc-800 hover:bg-zinc-700 border-zinc-700 text-emerald-400'
                 : 'bg-white hover:bg-emerald-50 border-stone-300 text-emerald-700'
@@ -2009,7 +1989,7 @@ export function SpreadsheetView() {
           <button
             onClick={handleExportCsv}
             title="Export current tab as CSV"
-            className={`hidden md:flex items-center gap-1 px-2 py-1.5 text-xs font-medium rounded-lg border transition-all cursor-pointer ${
+            className={`hidden md:flex items-center gap-1 px-2 py-1.5 text-xs font-medium rounded-lg border transition-all cursor-pointer shrink-0 ${
               isDark
                 ? 'bg-zinc-800 hover:bg-zinc-700 border-zinc-700 text-zinc-200'
                 : 'bg-white hover:bg-stone-100 border-stone-300 text-stone-700'
@@ -2022,7 +2002,7 @@ export function SpreadsheetView() {
           <button
             onClick={() => handleToggleLock()}
             title={currentTab.isLocked ? 'Unlock sheet' : 'Lock sheet'}
-            className={`p-1.5 rounded-lg border transition-all cursor-pointer ${
+            className={`p-1.5 rounded-lg border transition-all cursor-pointer shrink-0 ${
               currentTab.isLocked
                 ? 'bg-amber-500/15 text-amber-500 border-amber-500/40'
                 : isDark
@@ -2037,7 +2017,7 @@ export function SpreadsheetView() {
           <button
             onClick={() => setIsFullscreen((p) => !p)}
             title={isFullscreen ? 'Exit Full Screen' : 'Full Screen'}
-            className={`p-1.5 rounded-lg border transition-all cursor-pointer ${
+            className={`p-1.5 rounded-lg border transition-all cursor-pointer shrink-0 ${
               isFullscreen
                 ? 'bg-emerald-500/20 text-emerald-500 border-emerald-500/40'
                 : isDark
@@ -2052,26 +2032,27 @@ export function SpreadsheetView() {
           <button
             onClick={() => handleSave()}
             disabled={saveStatus === 'saving'}
-            className="flex items-center gap-1 px-2.5 sm:px-3 py-1.5 text-xs font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white shadow-xs transition-all active:scale-95 cursor-pointer"
+            className="flex items-center gap-1 px-2.5 sm:px-3 py-1.5 text-xs font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white shadow-xs transition-all active:scale-95 cursor-pointer shrink-0"
           >
             <Save size={13} />
-            <span className="hidden xs:inline">Save</span>
+            <span>Save</span>
           </button>
         </div>
       </div>
 
       {/* 1B. CREATIVE PROGRESS KPI & QUICK FILTER STRIP */}
       <div
-        className={`px-3 sm:px-4 py-2 flex flex-wrap items-center justify-between gap-2 border-b shrink-0 text-xs ${
+        className={`px-3 sm:px-4 py-1.5 sm:py-2 flex items-center justify-between gap-2 border-b shrink-0 text-xs overflow-x-auto sm:overflow-visible sm:flex-wrap scrollbar-none ${
           isDark ? 'bg-[#10131b] border-zinc-800/90' : 'bg-stone-50/60 border-stone-200/80'
         }`}
+        style={{ WebkitOverflowScrolling: 'touch' }}
       >
-        {/* Live Progress Counters + Progress Bar */}
-        <div className="flex items-center flex-wrap gap-1.5 sm:gap-2">
+        {/* Live Progress Counters */}
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 sm:shrink sm:flex-wrap">
           <button
             type="button"
             onClick={() => setStatusFilter('all')}
-            className={`px-2.5 py-1 rounded-full font-semibold transition-all cursor-pointer border ${
+            className={`px-2.5 py-1 rounded-full font-semibold transition-all cursor-pointer border whitespace-nowrap shrink-0 ${
               statusFilter === 'all'
                 ? 'bg-stone-900 text-white border-stone-900 dark:bg-zinc-100 dark:text-zinc-900 dark:border-zinc-100'
                 : 'bg-white/70 dark:bg-zinc-800/70 text-stone-600 dark:text-zinc-300 border-stone-200 dark:border-zinc-700 hover:bg-stone-100 dark:hover:bg-zinc-800'
@@ -2083,7 +2064,7 @@ export function SpreadsheetView() {
           <button
             type="button"
             onClick={() => setStatusFilter(statusFilter === 'posted' ? 'all' : 'posted')}
-            className={`px-2.5 py-1 rounded-full font-semibold transition-all cursor-pointer border ${
+            className={`px-2.5 py-1 rounded-full font-semibold transition-all cursor-pointer border whitespace-nowrap shrink-0 ${
               statusFilter === 'posted'
                 ? 'bg-emerald-600 text-white border-emerald-600'
                 : 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/25 hover:bg-emerald-500/20'
@@ -2095,7 +2076,7 @@ export function SpreadsheetView() {
           <button
             type="button"
             onClick={() => setStatusFilter(statusFilter === 'done' ? 'all' : 'done')}
-            className={`px-2.5 py-1 rounded-full font-semibold transition-all cursor-pointer border ${
+            className={`px-2.5 py-1 rounded-full font-semibold transition-all cursor-pointer border whitespace-nowrap shrink-0 ${
               statusFilter === 'done'
                 ? 'bg-teal-600 text-white border-teal-600'
                 : 'bg-teal-500/10 text-teal-700 dark:text-teal-400 border-teal-500/25 hover:bg-teal-500/20'
@@ -2107,7 +2088,7 @@ export function SpreadsheetView() {
           <button
             type="button"
             onClick={() => setStatusFilter(statusFilter === 'in_progress' ? 'all' : 'in_progress')}
-            className={`px-2.5 py-1 rounded-full font-semibold transition-all cursor-pointer border ${
+            className={`px-2.5 py-1 rounded-full font-semibold transition-all cursor-pointer border whitespace-nowrap shrink-0 ${
               statusFilter === 'in_progress'
                 ? 'bg-sky-600 text-white border-sky-600'
                 : 'bg-sky-500/10 text-sky-700 dark:text-sky-400 border-sky-500/25 hover:bg-sky-500/20'
@@ -2119,7 +2100,7 @@ export function SpreadsheetView() {
           <button
             type="button"
             onClick={() => setStatusFilter(statusFilter === 'pending' ? 'all' : 'pending')}
-            className={`px-2.5 py-1 rounded-full font-semibold transition-all cursor-pointer border ${
+            className={`px-2.5 py-1 rounded-full font-semibold transition-all cursor-pointer border whitespace-nowrap shrink-0 ${
               statusFilter === 'pending'
                 ? 'bg-amber-600 text-white border-amber-600'
                 : 'bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/25 hover:bg-amber-500/20'
@@ -2130,7 +2111,7 @@ export function SpreadsheetView() {
         </div>
 
         {/* Completion Progress Bar + Hide Empty Toggle */}
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-3 shrink-0">
           <div className="hidden lg:flex items-center gap-2">
             <span className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
               Completion {tabStats.completedPct}%
@@ -2149,7 +2130,7 @@ export function SpreadsheetView() {
           <button
             type="button"
             onClick={() => setHideEmptyRows((v) => !v)}
-            className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-colors cursor-pointer ${
+            className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
               hideEmptyRows
                 ? 'bg-violet-500/15 text-violet-600 dark:text-violet-300 border-violet-500/35'
                 : isDark
@@ -2782,6 +2763,54 @@ export function SpreadsheetView() {
       </div>
 
       {/* ==================== PORTAL MENUS & MODALS ==================== */}
+
+      {/* Templates Portal Menu */}
+      {typeof document !== 'undefined' &&
+        showTemplates &&
+        templatesAnchor &&
+        createPortal(
+          <>
+            <div
+              className="fixed inset-0 z-[99998]"
+              onClick={() => {
+                setShowTemplates(false);
+                setTemplatesAnchor(null);
+              }}
+            />
+            <div
+              style={{ position: 'fixed', top: `${templatesAnchor.top}px`, left: `${templatesAnchor.left}px` }}
+              onClick={(e) => e.stopPropagation()}
+              className={`fixed w-72 rounded-xl border shadow-2xl z-[99999] p-2 ${
+                isDark ? 'bg-[#181b22] border-zinc-700 text-zinc-100' : 'bg-white border-stone-200 text-stone-900'
+              }`}
+            >
+              <div className="text-[10px] font-bold uppercase tracking-wider px-2 py-1 text-zinc-400">
+                Add Tab From Template
+              </div>
+              {Object.entries(TEMPLATES).map(([k, t]) => (
+                <button
+                  key={k}
+                  onClick={() => handleLoadTemplate(k)}
+                  className={`w-full text-left px-2.5 py-2 rounded-lg transition-colors group ${
+                    isDark ? 'hover:bg-zinc-800' : 'hover:bg-stone-100'
+                  }`}
+                >
+                  <div className="text-xs font-semibold group-hover:text-emerald-500">{t.title}</div>
+                  <div className="text-[10px] text-zinc-400 line-clamp-1">{t.desc}</div>
+                </button>
+              ))}
+              <div className="h-px bg-stone-200 dark:bg-zinc-800 my-1.5" />
+              <button
+                onClick={handleRestoreMasterSchedule}
+                className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-amber-500/10 text-amber-600 dark:text-amber-400 transition-colors flex items-center gap-2 text-xs font-semibold"
+              >
+                <RotateCcw size={13} />
+                <span>Restore Default Social Media Calendar</span>
+              </button>
+            </div>
+          </>,
+          document.body
+        )}
 
       {/* Cell Color Pickers */}
       {typeof document !== 'undefined' &&
