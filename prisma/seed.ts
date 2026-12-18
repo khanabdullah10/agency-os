@@ -26,6 +26,7 @@ async function main(){
   {key:'SUPER_ADMIN',name:'Super Admin',permissions:Object.keys(permissions),isSuperAdmin:true},
   {key:'ADMIN',name:'Admin',permissions:Object.keys(permissions).filter(k=>!['content.approve_client','settings.manage'].includes(k))},
   {key:'SMM',name:'Social Media Manager',permissions:smm},
+  {key:'CONTENT_STRATEGIST',name:'Content Strategist',permissions:[...employee,'content.create','content.edit','script.write','task.view_team','report.view','publish.view']},
   {key:'WRITER',name:'Script Writer',permissions:[...employee,'script.write']},
   {key:'DESIGNER',name:'Graphic Designer',permissions:[...employee,'edit.submit']},
   {key:'EDITOR',name:'Video Editor',permissions:[...employee,'edit.submit']},

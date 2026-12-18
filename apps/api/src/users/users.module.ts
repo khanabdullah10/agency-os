@@ -11,6 +11,52 @@ class UsersController implements OnModuleInit {
  constructor(private db:Database,private access:Access){}
   async onModuleInit() {
   await this.cleanupDuplicateRoleNames();
+  await this.ensureStandardRoles();
+ }
+
+ private async ensureStandardRoles() {
+  try {
+   const agencies = await this.db.agency.findMany({ select: { id: true } });
+   const baseEmployeePerms = [
+    'client.view', 'content.view', 'task.view', 'task.create', 'task.assign', 'task.complete',
+    'chat.view', 'chat.internal', 'chat.create', 'drive.view', 'drive.manage', 'employee.view', 'activity.view'
+   ];
+   const strategistPerms = [
+    ...baseEmployeePerms,
+    'content.create', 'content.edit', 'script.write', 'task.view_team', 'report.view', 'publish.view'
+   ];
+   for (const permKey of strategistPerms) {
+    await this.db.permission.upsert({
+     where: { key: permKey },
+     create: { key: permKey, description: permKey },
+     update: {}
+    }).catch(() => {});
+   }
+   for (const agency of agencies) {
+    const existing = await this.db.role.findFirst({
+     where: {
+      agencyId: agency.id,
+      OR: [{ systemKey: 'CONTENT_STRATEGIST' }, { name: 'Content Strategist' }]
+     }
+    });
+    if (!existing) {
+     await this.db.role.create({
+      data: {
+       agencyId: agency.id,
+       name: 'Content Strategist',
+       systemKey: 'CONTENT_STRATEGIST',
+       isSuperAdmin: false,
+       isClient: false,
+       permissions: {
+        create: [...new Set(strategistPerms)].map(permissionKey => ({ permissionKey }))
+       }
+      }
+     }).catch(() => {});
+    }
+   }
+  } catch (e: any) {
+   console.warn('[Users] Standard roles notice:', e.message);
+  }
  }
 
  private async cleanupDuplicateRoleNames() {

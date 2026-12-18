@@ -18,11 +18,15 @@ import {
   AlignLeft,
   AlignCenter,
   AlignRight,
+  AlignVerticalJustifyStart,
+  AlignVerticalJustifyCenter,
+  AlignVerticalJustifyEnd,
   DollarSign,
   Percent,
   Search,
   Check,
   ChevronDown,
+  ChevronUp,
   X,
   Palette,
   Columns,
@@ -45,10 +49,35 @@ import {
   CopyPlus,
   Snowflake,
   ClipboardPaste,
+  WrapText,
+  Eraser,
+  ArrowDownToLine,
+  Settings2,
+  Grid3x3,
+  BarChart2,
+  Scissors,
+  ArrowLeft,
+  ArrowRight,
+  FolderInput,
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useTheme } from './ThemeProvider';
 import { toast } from 'sonner';
+import {
+  SheetCellData,
+  CellRange,
+  FillDirection,
+  FillMode,
+  colLetter,
+  colIndex,
+  parseCellCoord,
+  normalizeRange,
+  formatRangeRef,
+  shiftFormulaReferences,
+  evaluateSheetFormula,
+  generateAutoFillMap,
+  FORMULA_CATALOG,
+} from '@/lib/sheet-engine';
 
 type BadgeColor =
   | 'emerald'
@@ -72,19 +101,9 @@ interface ColumnDropdownConfig {
   allowCustom?: boolean;
 }
 
-interface CellFormat {
-  v?: string | number;
-  f?: string;
-  bold?: boolean;
-  italic?: boolean;
-  underline?: boolean;
-  strike?: boolean;
-  color?: string;
-  bg?: string;
-  align?: 'left' | 'center' | 'right';
-  format?: 'text' | 'currency' | 'percent' | 'number';
-  fontSize?: number;
-}
+type CellFormat = SheetCellData & {
+  format?: 'text' | 'currency' | 'inr' | 'percent' | 'number';
+};
 
 interface SheetTab {
   id: string;
@@ -93,8 +112,16 @@ interface SheetTab {
   rowCount: number;
   colCount: number;
   colWidths: Record<string, number>;
+  rowHeights?: Record<string, number>;
   colDropdowns?: Record<string, ColumnDropdownConfig>;
+  colWrap?: Record<string, boolean>;
   frozenHeader?: boolean;
+  frozenFirstCol?: boolean;
+  stripedRows?: boolean;
+  showGridlines?: boolean;
+  wrapAll?: boolean;
+  rowDensity?: 'compact' | 'standard' | 'comfortable';
+  defaultFontSize?: number;
   data: Record<string, CellFormat>;
   isLocked?: boolean;
 }
@@ -219,7 +246,35 @@ const DROPDOWN_PRESETS: Record<string, { name: string; options: DropdownOption[]
       { label: 'None', color: 'slate' },
     ],
   },
+  platform: {
+    name: 'Social Platform',
+    options: [
+      { label: 'Instagram', color: 'pink' },
+      { label: 'Facebook', color: 'sky' },
+      { label: 'YouTube', color: 'rose' },
+      { label: 'LinkedIn', color: 'indigo' },
+      { label: 'TikTok', color: 'teal' },
+      { label: 'Google Business', color: 'amber' },
+    ],
+  },
 };
+
+const QUICK_ADD_COLUMNS: Array<{
+  title: string;
+  width: number;
+  wrap?: boolean;
+  align?: 'left' | 'center' | 'right';
+  dropdown?: ColumnDropdownConfig;
+}> = [
+  { title: 'Platform', width: 130, align: 'center', dropdown: { options: DROPDOWN_PRESETS.platform.options, allowCustom: true } },
+  { title: 'Content Pillar', width: 150, align: 'left' },
+  { title: 'Caption', width: 280, wrap: true, align: 'left' },
+  { title: 'Hashtags', width: 220, wrap: true, align: 'left' },
+  { title: 'Strategist / Owner', width: 150, align: 'center' },
+  { title: 'Approval Status', width: 140, align: 'center', dropdown: { options: DROPDOWN_PRESETS.production.options, allowCustom: true } },
+  { title: 'Post Link', width: 190, align: 'left' },
+  { title: 'Reach / Views', width: 120, align: 'right' },
+];
 
 const TEMPLATES: Record<string, { title: string; desc: string; tabs: SheetTab[] }> = {
   schedule: {
@@ -237,6 +292,7 @@ const TEMPLATES: Record<string, { title: string; desc: string; tabs: SheetTab[] 
           A: 112, B: 108, C: 132, D: 260, E: 270, F: 230,
           G: 118, H: 132, I: 132, J: 118, K: 124, L: 220,
         },
+        colWrap: { D: true, E: true, L: true },
         colDropdowns: {
           C: { options: DROPDOWN_PRESETS.format.options, allowCustom: true },
           G: { options: DROPDOWN_PRESETS.production.options, allowCustom: true },
@@ -364,30 +420,6 @@ const THEME_COLOR_MAP: Record<
   '#efefef': { lightBg: '#efefef', lightText: '#09090b', darkBg: '#1c2029', darkText: '#f4f4f5' },
 };
 
-function colLetter(idx: number): string {
-  let letter = '';
-  let n = idx;
-  while (n >= 0) {
-    letter = String.fromCharCode((n % 26) + 65) + letter;
-    n = Math.floor(n / 26) - 1;
-  }
-  return letter;
-}
-
-function colIndex(col: string): number {
-  let index = 0;
-  for (let i = 0; i < col.length; i++) {
-    index = index * 26 + (col.charCodeAt(i) - 64);
-  }
-  return index - 1;
-}
-
-function parseCellCoord(coord: string): { col: string; row: number } {
-  const match = coord.match(/^([A-Z]+)(\d+)$/);
-  if (!match) return { col: 'A', row: 1 };
-  return { col: match[1], row: parseInt(match[2], 10) };
-}
-
 function inferBadgeColor(val: string, colConfig?: ColumnDropdownConfig): BadgeColor | null {
   const trimmed = val.trim();
   if (!trimmed) return null;
@@ -454,6 +486,16 @@ function parseCsvRows(csvText: string): string[][] {
   return rows;
 }
 
+interface ClipboardRange {
+  startCol: number;
+  startRow: number;
+  rows: number;
+  cols: number;
+  cells: Array<Array<CellFormat | undefined>>;
+  isCut?: boolean;
+  sourceRange?: CellRange;
+}
+
 export function SpreadsheetView() {
   const { isDark } = useTheme();
   const [docId] = useState<string>('sheet_master');
@@ -466,27 +508,58 @@ export function SpreadsheetView() {
     tabs: TEMPLATES.schedule.tabs,
   });
 
-  // Selection, Editing, Clipboard & History
-  const [selectedCell, setSelectedCell] = useState<string>('A2');
+  // Selection, Range, Drag-Fill, Editing, Clipboard & History
+  const [selectionAnchor, setSelectionAnchor] = useState<string>('A2');
+  const [selectionFocus, setSelectionFocus] = useState<string>('A2');
+  const selectedCell = selectionAnchor;
+  const setSelectedCell = useCallback((coord: string) => {
+    setSelectionAnchor(coord);
+    setSelectionFocus(coord);
+  }, []);
+
+  const selectionRange = useMemo(
+    () => normalizeRange(selectionAnchor, selectionFocus),
+    [selectionAnchor, selectionFocus]
+  );
+
+  const [isSelectingRange, setIsSelectingRange] = useState(false);
+  const [fillDrag, setFillDrag] = useState<{
+    sourceRange: CellRange;
+    targetRange: CellRange;
+    direction: FillDirection;
+  } | null>(null);
+  const [lastAutoFill, setLastAutoFill] = useState<{
+    sourceRange: CellRange;
+    targetRange: CellRange;
+    direction: FillDirection;
+    mode: FillMode;
+    beforeData: Record<string, CellFormat>;
+  } | null>(null);
+
   const [isEditing, setIsEditing] = useState(false);
+  const [editSource, setEditSource] = useState<'cell' | 'formula' | null>(null);
   const [editValue, setEditValue] = useState('');
   const [formulaValue, setFormulaValue] = useState('');
-  const [copiedCell, setCopiedCell] = useState<CellFormat | null>(null);
+  const [copiedRange, setCopiedRange] = useState<ClipboardRange | null>(null);
   const [history, setHistory] = useState<WorkbookData[]>([]);
   const [historyIdx, setHistoryIdx] = useState(-1);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
-  // Filters & Search
+  // Filters, Search & Small Laptop Compact Toggles
   const [searchQuery, setSearchQuery] = useState('');
   const [showSearch, setShowSearch] = useState(false);
   const [statusFilter, setStatusFilter] = useState<'all' | 'posted' | 'done' | 'pending' | 'in_progress'>('all');
   const [hideEmptyRows, setHideEmptyRows] = useState(false);
+  const [showKpiBar, setShowKpiBar] = useState(true);
 
   // Popovers & Modals
-  const [showTemplates, setShowTemplates] = useState(false);
-  const [templatesAnchor, setTemplatesAnchor] = useState<{ top: number; left: number } | null>(null);
+  const [showFileMenu, setShowFileMenu] = useState(false);
+  const [fileMenuAnchor, setFileMenuAnchor] = useState<{ top: number; left: number } | null>(null);
+  const [showFxMenu, setShowFxMenu] = useState(false);
+  const [fxMenuAnchor, setFxMenuAnchor] = useState<{ top: number; left: number } | null>(null);
   const [showColorPicker, setShowColorPicker] = useState<'text' | 'bg' | null>(null);
   const [colorPickerAnchor, setColorPickerAnchor] = useState<{ top: number; left: number } | null>(null);
+  const [showCustomizeSheet, setShowCustomizeSheet] = useState(false);
 
   // Cell Dropdown Picker State
   const [cellPicker, setCellPicker] = useState<{
@@ -526,22 +599,28 @@ export function SpreadsheetView() {
   const [showAddRecord, setShowAddRecord] = useState(false);
   const [newRecordValues, setNewRecordValues] = useState<Record<string, string>>({});
 
-  // Resize state
+  // Column & Row Resize State
   const [resizingCol, setResizingCol] = useState<string | null>(null);
   const [resizeStartX, setResizeStartX] = useState(0);
   const [resizeStartWidth, setResizeStartWidth] = useState(100);
+  const [resizingRow, setResizingRow] = useState<number | null>(null);
+  const [resizeStartY, setResizeStartY] = useState(0);
+  const [resizeStartHeight, setResizeStartHeight] = useState(30);
   const [exportingXlsx, setExportingXlsx] = useState(false);
 
   const gridContainerRef = useRef<HTMLDivElement>(null);
-  const cellInputRef = useRef<HTMLInputElement>(null);
+  const cellInputRef = useRef<HTMLInputElement | HTMLTextAreaElement>(null);
   const formulaInputRef = useRef<HTMLInputElement>(null);
   const tabsScrollRef = useRef<HTMLDivElement>(null);
+  const formulaInsertRangeRef = useRef<{ anchor: string; active: boolean }>({ anchor: '', active: false });
 
-  // Close floating popovers on outside click / resize
+  // Close floating popovers on resize
   useEffect(() => {
     const closePopovers = () => {
       setShowColorPicker(null);
       setColorPickerAnchor(null);
+      setShowFileMenu(false);
+      setShowFxMenu(false);
       setCellPicker(null);
       setColMenu(null);
       setContextMenu(null);
@@ -572,6 +651,13 @@ export function SpreadsheetView() {
         setContextMenu(null);
         setTabMenu(null);
         setShowColorPicker(null);
+        setShowFileMenu(false);
+        setShowFxMenu(false);
+        setLastAutoFill(null);
+        if (showCustomizeSheet) {
+          setShowCustomizeSheet(false);
+          return;
+        }
         if (dropdownEditorCol) {
           setDropdownEditorCol(null);
           return;
@@ -591,7 +677,7 @@ export function SpreadsheetView() {
     };
     window.addEventListener('keydown', handleEsc);
     return () => window.removeEventListener('keydown', handleEsc);
-  }, [isFullscreen, isEditing, dropdownEditorCol, showAddRecord, renamingCol]);
+  }, [isFullscreen, isEditing, dropdownEditorCol, showAddRecord, renamingCol, showCustomizeSheet]);
 
   // Load workbook from backend API
   useEffect(() => {
@@ -639,6 +725,7 @@ export function SpreadsheetView() {
       setHistoryIdx(historyIdx - 1);
       setWorkbook(prev);
       setSaveStatus('dirty');
+      setLastAutoFill(null);
     }
   }, [historyIdx, history]);
 
@@ -648,6 +735,7 @@ export function SpreadsheetView() {
       setHistoryIdx(historyIdx + 1);
       setWorkbook(next);
       setSaveStatus('dirty');
+      setLastAutoFill(null);
     }
   }, [historyIdx, history]);
 
@@ -680,96 +768,12 @@ export function SpreadsheetView() {
     return () => clearTimeout(timer);
   }, [saveStatus, handleSave, workbook, title]);
 
-  // Formula Evaluation Engine
+  // Formula evaluation wrapper
   const evaluateFormula = useCallback(
-    (expr: string, visited = new Set<string>()): string | number => {
-      if (!expr.startsWith('=')) return expr;
-      const cleanExpr = expr.substring(1).trim().toUpperCase();
-
-      const sumMatch = cleanExpr.match(/^SUM\(([^)]+)\)$/);
-      if (sumMatch) {
-        const range = sumMatch[1];
-        if (range.includes(':')) {
-          const [start, end] = range.split(':');
-          const pStart = parseCellCoord(start.trim());
-          const pEnd = parseCellCoord(end.trim());
-          let sum = 0;
-          const startCol = colIndex(pStart.col);
-          const endCol = colIndex(pEnd.col);
-          for (let c = Math.min(startCol, endCol); c <= Math.max(startCol, endCol); c++) {
-            const cLetter = colLetter(c);
-            for (let r = Math.min(pStart.row, pEnd.row); r <= Math.max(pStart.row, pEnd.row); r++) {
-              const key = `${cLetter}${r}`;
-              if (!visited.has(key)) {
-                visited.add(key);
-                const cell = currentTab.data[key];
-                if (cell && cell.v !== undefined) {
-                  const val =
-                    typeof cell.v === 'string' && cell.v.startsWith('=')
-                      ? Number(evaluateFormula(cell.v, visited))
-                      : Number(String(cell.v).replace(/[^0-9.-]+/g, ''));
-                  if (!isNaN(val)) sum += val;
-                }
-              }
-            }
-          }
-          return sum;
-        }
-      }
-
-      const avgMatch = cleanExpr.match(/^AVERAGE\(([^)]+)\)$/);
-      if (avgMatch) {
-        const [start, end] = avgMatch[1].split(':');
-        if (start && end) {
-          const pStart = parseCellCoord(start.trim());
-          const pEnd = parseCellCoord(end.trim());
-          let sum = 0;
-          let count = 0;
-          for (let r = Math.min(pStart.row, pEnd.row); r <= Math.max(pStart.row, pEnd.row); r++) {
-            const cell = currentTab.data[`${pStart.col}${r}`];
-            if (cell?.v !== undefined) {
-              const val = Number(String(cell.v).replace(/[^0-9.-]+/g, ''));
-              if (!isNaN(val)) {
-                sum += val;
-                count++;
-              }
-            }
-          }
-          return count > 0 ? (sum / count).toFixed(2) : 0;
-        }
-      }
-
-      const countMatch = cleanExpr.match(/^COUNT\(([^)]+)\)$/);
-      if (countMatch) {
-        const [start, end] = countMatch[1].split(':');
-        if (start && end) {
-          const pStart = parseCellCoord(start.trim());
-          const pEnd = parseCellCoord(end.trim());
-          let count = 0;
-          for (let r = Math.min(pStart.row, pEnd.row); r <= Math.max(pStart.row, pEnd.row); r++) {
-            const val = currentTab.data[`${pStart.col}${r}`]?.v;
-            if (val !== undefined && val !== '') count++;
-          }
-          return count;
-        }
-      }
-
-      try {
-        const replaced = cleanExpr.replace(/([A-Z]+\d+)/g, (match) => {
-          const cell = currentTab.data[match];
-          if (!cell || cell.v === undefined) return '0';
-          const n = Number(String(cell.v).replace(/[^0-9.-]+/g, ''));
-          return isNaN(n) ? '0' : String(n);
-        });
-        if (/^[0-9+\-*/().\s]+$/.test(replaced)) {
-          const res = Function(`"use strict"; return (${replaced});`)();
-          return typeof res === 'number' ? (Number.isInteger(res) ? res : res.toFixed(2)) : res;
-        }
-      } catch {}
-
-      return expr;
+    (expr: string): string | number => {
+      return evaluateSheetFormula(expr, currentTab.data);
     },
-    [currentTab]
+    [currentTab.data]
   );
 
   const getCellDisplay = useCallback(
@@ -778,25 +782,48 @@ export function SpreadsheetView() {
       const raw = String(cell.v);
       if (raw.startsWith('=')) {
         const evaluated = evaluateFormula(raw);
-        if (cell.format === 'currency') return `$${Number(evaluated).toLocaleString()}`;
-        if (cell.format === 'percent') return `${Number(evaluated)}%`;
+        if (typeof evaluated === 'string' && evaluated.startsWith('#')) return evaluated;
+        const num = Number(evaluated);
+        if (!isNaN(num) && String(evaluated).trim() !== '') {
+          if (cell.format === 'currency') return `$${num.toLocaleString()}`;
+          if (cell.format === 'inr') return `₹${num.toLocaleString('en-IN')}`;
+          if (cell.format === 'percent') return `${(num * 100).toFixed(1).replace(/\.0$/, '')}%`;
+          if (cell.format === 'number') return num.toLocaleString();
+        }
         return String(evaluated);
       }
       if (cell.format === 'currency') {
         const n = Number(raw.replace(/[^0-9.-]+/g, ''));
-        return !isNaN(n) ? `$${n.toLocaleString()}` : raw;
+        return raw.trim() && !isNaN(n) ? `$${n.toLocaleString()}` : raw;
+      }
+      if (cell.format === 'inr') {
+        const n = Number(raw.replace(/[^0-9.-]+/g, ''));
+        return raw.trim() && !isNaN(n) ? `₹${n.toLocaleString('en-IN')}` : raw;
       }
       if (cell.format === 'percent') {
         const n = Number(raw.replace(/[^0-9.-]+/g, ''));
-        return !isNaN(n) ? `${n}%` : raw;
+        return raw.trim() && !isNaN(n) ? `${n}%` : raw;
+      }
+      if (cell.format === 'number') {
+        const n = Number(raw.replace(/[^0-9.-]+/g, ''));
+        return raw.trim() && !isNaN(n) ? n.toLocaleString() : raw;
       }
       return raw;
     },
     [evaluateFormula]
   );
 
+  const isCellWrapped = useCallback(
+    (col: string, cell?: CellFormat): boolean => {
+      if (cell?.wrap !== undefined) return cell.wrap;
+      if (currentTab.wrapAll) return true;
+      return Boolean(currentTab.colWrap?.[col]);
+    },
+    [currentTab.wrapAll, currentTab.colWrap]
+  );
+
   const resolveCellStyles = useCallback(
-    (cell: CellFormat | undefined, isMatch: boolean, isHeaderRow: boolean) => {
+    (cell: CellFormat | undefined, isMatch: boolean, isHeaderRow: boolean, rowNum: number) => {
       let bg = cell?.bg;
       let color = cell?.color;
 
@@ -828,6 +855,8 @@ export function SpreadsheetView() {
       if (isHeaderRow && !bg) {
         bg = isDark ? '#1a1f29' : '#f1f5f9';
         color = isDark ? '#f4f4f5' : '#0f172a';
+      } else if (!isHeaderRow && !bg && currentTab.stripedRows && rowNum % 2 === 1) {
+        bg = isDark ? 'rgba(255,255,255,0.025)' : 'rgba(15,23,42,0.025)';
       }
 
       if (isMatch) {
@@ -835,34 +864,48 @@ export function SpreadsheetView() {
         color = isDark ? '#fef08a' : '#854d0e';
       }
 
+      const borderStyle: React.CSSProperties = {};
+      if (cell?.border === 'all') {
+        borderStyle.boxShadow = isDark ? 'inset 0 0 0 1px #71717a' : 'inset 0 0 0 1px #52525b';
+      } else if (cell?.border === 'bottom') {
+        borderStyle.borderBottom = isDark ? '2px solid #a1a1aa' : '2px solid #3f3f46';
+      } else if (cell?.border === 'top-bottom') {
+        borderStyle.borderTop = isDark ? '1px solid #a1a1aa' : '1px solid #3f3f46';
+        borderStyle.borderBottom = isDark ? '2px solid #a1a1aa' : '2px solid #3f3f46';
+      }
+
+      const fontSize = cell?.fontSize || currentTab.defaultFontSize;
+
       return {
         backgroundColor: bg || undefined,
         color: color || undefined,
         fontWeight: cell?.bold || isHeaderRow ? '700' : undefined,
         fontStyle: cell?.italic ? 'italic' : undefined,
-        textDecoration: [
-          cell?.underline ? 'underline' : '',
-          cell?.strike ? 'line-through' : '',
-        ]
-          .filter(Boolean)
-          .join(' ') || undefined,
+        textDecoration:
+          [cell?.underline ? 'underline' : '', cell?.strike ? 'line-through' : '']
+            .filter(Boolean)
+            .join(' ') || undefined,
         textAlign: cell?.align || 'left',
-        fontSize: cell?.fontSize ? `${cell.fontSize}px` : undefined,
-      };
+        verticalAlign: cell?.vAlign || (cell?.wrap ? 'top' : 'middle'),
+        fontSize: fontSize ? `${fontSize}px` : undefined,
+        ...borderStyle,
+      } as React.CSSProperties;
     },
-    [isDark]
+    [isDark, currentTab.stripedRows, currentTab.defaultFontSize]
   );
 
-  // Sync formula bar when selection changes
+  // Sync formula bar when selection changes (only when not actively editing)
   useEffect(() => {
+    if (isEditing) return;
     const cell = currentTab.data[selectedCell];
     const val = cell?.v !== undefined ? String(cell.v) : '';
     setFormulaValue(val);
     setEditValue(val);
-  }, [selectedCell, currentTab]);
+  }, [selectedCell, currentTab.data, isEditing]);
 
-  const updateCell = useCallback(
-    (cellKey: string, updates: Partial<CellFormat>) => {
+  // Update a single cell or an entire selected range
+  const updateCellsBatch = useCallback(
+    (updatesMap: Record<string, Partial<CellFormat> | null>) => {
       if (currentTab.isLocked) {
         toast.error('Sheet is locked', {
           description: 'Unlock this sheet tab from the top toolbar to make changes.',
@@ -871,27 +914,84 @@ export function SpreadsheetView() {
       }
       const newTabs = workbook.tabs.map((tab) => {
         if (tab.id !== currentTab.id) return tab;
-        const currentCell = tab.data[cellKey] || {};
-        return {
-          ...tab,
-          data: {
-            ...tab.data,
-            [cellKey]: { ...currentCell, ...updates },
-          },
-        };
+        const nextData = { ...tab.data };
+        Object.entries(updatesMap).forEach(([key, upd]) => {
+          if (upd === null) {
+            delete nextData[key];
+          } else {
+            nextData[key] = { ...(nextData[key] || {}), ...upd };
+          }
+        });
+        return { ...tab, data: nextData };
       });
       pushState({ ...workbook, tabs: newTabs });
     },
-    [workbook, currentTab, pushState]
+    [workbook, currentTab.id, currentTab.isLocked, pushState]
+  );
+
+  const updateCell = useCallback(
+    (cellKey: string, updates: Partial<CellFormat>) => {
+      updateCellsBatch({ [cellKey]: updates });
+    },
+    [updateCellsBatch]
+  );
+
+  const updateSelectedRangeFormat = useCallback(
+    (updates: Partial<CellFormat>) => {
+      const batch: Record<string, Partial<CellFormat>> = {};
+      for (let r = selectionRange.startRow; r <= selectionRange.endRow; r++) {
+        for (let c = selectionRange.startCol; c <= selectionRange.endCol; c++) {
+          batch[`${colLetter(c)}${r}`] = updates;
+        }
+      }
+      updateCellsBatch(batch);
+    },
+    [selectionRange, updateCellsBatch]
+  );
+
+  const updateTabSettings = useCallback(
+    (updates: Partial<SheetTab>) => {
+      const newTabs = workbook.tabs.map((t) => (t.id === currentTab.id ? { ...t, ...updates } : t));
+      pushState({ ...workbook, tabs: newTabs });
+    },
+    [workbook, currentTab.id, pushState]
   );
 
   const commitEdit = useCallback(
     (val: string) => {
       setIsEditing(false);
+      setEditSource(null);
+      formulaInsertRangeRef.current.active = false;
       if (currentTab.isLocked) return;
-      updateCell(selectedCell, { v: val });
+      const existing = currentTab.data[selectedCell]?.v;
+      const prevStr = existing !== undefined && existing !== null ? String(existing) : '';
+      if (val !== prevStr) {
+        updateCell(selectedCell, { v: val });
+      }
     },
-    [selectedCell, updateCell, currentTab.isLocked]
+    [selectedCell, updateCell, currentTab.isLocked, currentTab.data]
+  );
+
+  const isFormulaMode = useMemo(() => {
+    if (!isEditing) return false;
+    const activeText = editSource === 'formula' ? formulaValue : editValue;
+    return activeText.startsWith('=');
+  }, [isEditing, editSource, formulaValue, editValue]);
+
+  const insertRefIntoActiveFormula = useCallback(
+    (refText: string, replaceLastRef = false) => {
+      const cur = editSource === 'formula' ? formulaValue : editValue;
+      let next = cur;
+      if (replaceLastRef) {
+        next = cur.replace(/([A-Z]+\d+(?::[A-Z]+\d+)?)$/, refText);
+      } else {
+        const needsOp = cur.length > 1 && /[A-Z0-9)]$/i.test(cur);
+        next = needsOp ? `${cur},${refText}` : `${cur}${refText}`;
+      }
+      setEditValue(next);
+      setFormulaValue(next);
+    },
+    [editSource, formulaValue, editValue]
   );
 
   // Live sheet analytics (Row 2+)
@@ -912,7 +1012,6 @@ export function SpreadsheetView() {
       }
       if (!hasAny) continue;
 
-      // Ignore pure placeholder/separator rows (only dates/days/dashes)
       const joined = rowVals.join(' ');
       const meaningfulContent = rowVals.slice(2).some((v) => v && !/^[-—]+$/.test(v) && v !== 'none');
       if (!meaningfulContent) continue;
@@ -934,6 +1033,39 @@ export function SpreadsheetView() {
     const completedPct = totalContent > 0 ? Math.round(((posted + done) / totalContent) * 100) : 0;
     return { totalContent, posted, done, pending, inProgress, completedPct };
   }, [currentTab]);
+
+  // Selection live aggregation (Count, Sum, Avg for multi-cell selection)
+  const selectionSummary = useMemo(() => {
+    const totalCells =
+      (selectionRange.endRow - selectionRange.startRow + 1) *
+      (selectionRange.endCol - selectionRange.startCol + 1);
+    if (totalCells <= 1) return null;
+    let nonEmpty = 0;
+    let numCount = 0;
+    let sum = 0;
+    for (let r = selectionRange.startRow; r <= selectionRange.endRow; r++) {
+      for (let c = selectionRange.startCol; c <= selectionRange.endCol; c++) {
+        const disp = getCellDisplay(currentTab.data[`${colLetter(c)}${r}`]).trim();
+        if (!disp) continue;
+        nonEmpty++;
+        const cleaned = disp.replace(/[$,₹,\s]/g, '').replace(/%$/, '');
+        if (/^-?\d+(\.\d+)?$/.test(cleaned)) {
+          const n = Number(cleaned);
+          if (!isNaN(n)) {
+            sum += n;
+            numCount++;
+          }
+        }
+      }
+    }
+    return {
+      totalCells,
+      nonEmpty,
+      numCount,
+      sum: Number(sum.toFixed(2)),
+      avg: numCount > 0 ? Number((sum / numCount).toFixed(2)) : null,
+    };
+  }, [selectionRange, currentTab.data, getCellDisplay]);
 
   // Visible row indices (with Search + Status Filter + Hide Empty)
   const visibleRows = useMemo(() => {
@@ -976,7 +1108,7 @@ export function SpreadsheetView() {
     return rows;
   }, [currentTab, searchQuery, statusFilter, hideEmptyRows, getCellDisplay]);
 
-  // Column headers map (for dropdown editor & Add Record modal)
+  // Column headers map
   const columnHeaders = useMemo(() => {
     const cols: Array<{ col: string; label: string }> = [];
     for (let c = 0; c < currentTab.colCount; c++) {
@@ -987,6 +1119,281 @@ export function SpreadsheetView() {
     return cols;
   }, [currentTab]);
 
+  // Drag-Down / Fill Handle mouse lifecycle
+  useEffect(() => {
+    if (!isSelectingRange && !fillDrag) return;
+    const handleMouseUp = () => {
+      if (isSelectingRange) {
+        setIsSelectingRange(false);
+        formulaInsertRangeRef.current.active = false;
+      }
+      if (fillDrag) {
+        if (currentTab.isLocked) {
+          toast.error('Sheet is locked');
+          setFillDrag(null);
+          return;
+        }
+        const beforeData = JSON.parse(JSON.stringify(currentTab.data));
+        const updates = generateAutoFillMap(
+          currentTab.data,
+          fillDrag.sourceRange,
+          fillDrag.targetRange,
+          fillDrag.direction,
+          'auto'
+        );
+        if (Object.keys(updates).length > 0) {
+          const newTabs = workbook.tabs.map((tab) =>
+            tab.id === currentTab.id ? { ...tab, data: { ...tab.data, ...updates } } : tab
+          );
+          pushState({ ...workbook, tabs: newTabs });
+          setSelectionAnchor(`${colLetter(fillDrag.targetRange.startCol)}${fillDrag.targetRange.startRow}`);
+          setSelectionFocus(`${colLetter(fillDrag.targetRange.endCol)}${fillDrag.targetRange.endRow}`);
+          setLastAutoFill({
+            sourceRange: fillDrag.sourceRange,
+            targetRange: fillDrag.targetRange,
+            direction: fillDrag.direction,
+            mode: 'auto',
+            beforeData,
+          });
+        }
+        setFillDrag(null);
+      }
+    };
+    window.addEventListener('mouseup', handleMouseUp);
+    return () => window.removeEventListener('mouseup', handleMouseUp);
+  }, [isSelectingRange, fillDrag, currentTab, workbook, pushState]);
+
+  const handleReapplyAutoFillMode = (mode: FillMode) => {
+    if (!lastAutoFill || currentTab.isLocked) return;
+    const updates = generateAutoFillMap(
+      lastAutoFill.beforeData,
+      lastAutoFill.sourceRange,
+      lastAutoFill.targetRange,
+      lastAutoFill.direction,
+      mode
+    );
+    const newTabs = workbook.tabs.map((tab) =>
+      tab.id === currentTab.id
+        ? { ...tab, data: { ...lastAutoFill.beforeData, ...updates } }
+        : tab
+    );
+    pushState({ ...workbook, tabs: newTabs });
+    setLastAutoFill({ ...lastAutoFill, mode });
+  };
+
+  // Double-click fill handle: auto-fill down to adjacent column's last populated row
+  const handleFillHandleDoubleClick = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (currentTab.isLocked) {
+      toast.error('Sheet is locked');
+      return;
+    }
+    const checkCols = [selectionRange.startCol - 1, selectionRange.endCol + 1].filter(
+      (c) => c >= 0 && c < currentTab.colCount
+    );
+    let maxTargetRow = selectionRange.endRow;
+    for (const adjCol of checkCols) {
+      const adjLetter = colLetter(adjCol);
+      for (let r = selectionRange.endRow + 1; r <= currentTab.rowCount; r++) {
+        const val = currentTab.data[`${adjLetter}${r}`]?.v;
+        if (val !== undefined && String(val).trim() !== '') {
+          maxTargetRow = Math.max(maxTargetRow, r);
+        } else if (r > selectionRange.endRow + 1) {
+          break;
+        }
+      }
+      if (maxTargetRow > selectionRange.endRow) break;
+    }
+    if (maxTargetRow <= selectionRange.endRow) {
+      toast.info('Drag the corner handle down across the cells you want to fill.');
+      return;
+    }
+    const targetRange: CellRange = { ...selectionRange, endRow: maxTargetRow };
+    const beforeData = JSON.parse(JSON.stringify(currentTab.data));
+    const updates = generateAutoFillMap(currentTab.data, selectionRange, targetRange, 'down', 'auto');
+    const newTabs = workbook.tabs.map((tab) =>
+      tab.id === currentTab.id ? { ...tab, data: { ...tab.data, ...updates } } : tab
+    );
+    pushState({ ...workbook, tabs: newTabs });
+    setSelectionFocus(`${colLetter(targetRange.endCol)}${targetRange.endRow}`);
+    setLastAutoFill({ sourceRange: selectionRange, targetRange, direction: 'down', mode: 'auto', beforeData });
+    toast.success(`Filled down to row ${maxTargetRow}`);
+  };
+
+  // Fill Down (Ctrl+D or Ribbon)
+  const handleFillDown = useCallback(() => {
+    if (currentTab.isLocked) {
+      toast.error('Sheet is locked');
+      return;
+    }
+    if (selectionRange.startRow === selectionRange.endRow) {
+      // Single row selected: copy from row above if row > 2
+      if (selectionRange.startRow <= 2) {
+        toast.info('Select multiple rows or drag the bottom-right corner handle to fill down.');
+        return;
+      }
+      const srcRange: CellRange = {
+        startCol: selectionRange.startCol,
+        endCol: selectionRange.endCol,
+        startRow: selectionRange.startRow - 1,
+        endRow: selectionRange.startRow - 1,
+      };
+      const targetRange: CellRange = {
+        ...srcRange,
+        endRow: selectionRange.endRow,
+      };
+      const updates = generateAutoFillMap(currentTab.data, srcRange, targetRange, 'down', 'auto');
+      updateCellsBatch(updates);
+      return;
+    }
+    const srcRange: CellRange = {
+      startCol: selectionRange.startCol,
+      endCol: selectionRange.endCol,
+      startRow: selectionRange.startRow,
+      endRow: selectionRange.startRow,
+    };
+    const updates = generateAutoFillMap(currentTab.data, srcRange, selectionRange, 'down', 'auto');
+    updateCellsBatch(updates);
+    toast.success(`Filled down ${selectionRange.endRow - selectionRange.startRow} rows`);
+  }, [currentTab.isLocked, currentTab.data, selectionRange, updateCellsBatch]);
+
+  // Multi-cell Copy / Cut / Paste (with System Clipboard TSV)
+  const handleCopyRange = useCallback(
+    async (isCut = false) => {
+      if (isCut && currentTab.isLocked) {
+        toast.error('Sheet is locked');
+        return;
+      }
+      const rows = selectionRange.endRow - selectionRange.startRow + 1;
+      const cols = selectionRange.endCol - selectionRange.startCol + 1;
+      const cells: Array<Array<CellFormat | undefined>> = [];
+      const tsvLines: string[] = [];
+
+      for (let r = selectionRange.startRow; r <= selectionRange.endRow; r++) {
+        const rowArr: Array<CellFormat | undefined> = [];
+        const tsvCols: string[] = [];
+        for (let c = selectionRange.startCol; c <= selectionRange.endCol; c++) {
+          const cell = currentTab.data[`${colLetter(c)}${r}`];
+          rowArr.push(cell ? { ...cell } : undefined);
+          tsvCols.push(cell?.v !== undefined ? String(cell.v) : '');
+        }
+        cells.push(rowArr);
+        tsvLines.push(tsvCols.join('\t'));
+      }
+
+      setCopiedRange({
+        startCol: selectionRange.startCol,
+        startRow: selectionRange.startRow,
+        rows,
+        cols,
+        cells,
+        isCut,
+        sourceRange: { ...selectionRange },
+      });
+
+      try {
+        await navigator.clipboard?.writeText(tsvLines.join('\n'));
+      } catch {}
+
+      toast.info(
+        `${isCut ? 'Cut' : 'Copied'} ${formatRangeRef(selectionRange)}`,
+        { duration: 1200 }
+      );
+    },
+    [selectionRange, currentTab.data, currentTab.isLocked]
+  );
+
+  const handlePasteRange = useCallback(
+    async (valuesOnly = false) => {
+      if (currentTab.isLocked) {
+        toast.error('Sheet is locked');
+        return;
+      }
+      const destStartCol = selectionRange.startCol;
+      const destStartRow = selectionRange.startRow;
+
+      // Check system clipboard first if no internal copiedRange or if user copied externally
+      let clip = copiedRange;
+      try {
+        const text = await navigator.clipboard?.readText();
+        if (text) {
+          const internalTsv = clip
+            ? clip.cells.map((r) => r.map((c) => (c?.v !== undefined ? String(c.v) : '')).join('\t')).join('\n')
+            : '';
+          if (!clip || text.replace(/\r\n/g, '\n') !== internalTsv) {
+            const parsedLines = text.replace(/\r\n/g, '\n').split('\n');
+            if (parsedLines.length > 0 && parsedLines[parsedLines.length - 1] === '') parsedLines.pop();
+            if (parsedLines.length > 0) {
+              const grid = parsedLines.map((line) => line.split('\t'));
+              const maxCols = Math.max(...grid.map((g) => g.length));
+              clip = {
+                startCol: destStartCol,
+                startRow: destStartRow,
+                rows: grid.length,
+                cols: maxCols,
+                cells: grid.map((rowArr) =>
+                  Array.from({ length: maxCols }, (_, i) => ({ v: rowArr[i] ?? '' }))
+                ),
+              };
+            }
+          }
+        }
+      } catch {}
+
+      if (!clip) return;
+
+      const dCol = destStartCol - clip.startCol;
+      const dRow = destStartRow - clip.startRow;
+      const batch: Record<string, Partial<CellFormat> | null> = {};
+
+      if (clip.isCut && clip.sourceRange) {
+        for (let r = clip.sourceRange.startRow; r <= clip.sourceRange.endRow; r++) {
+          for (let c = clip.sourceRange.startCol; c <= clip.sourceRange.endCol; c++) {
+            batch[`${colLetter(c)}${r}`] = { v: '' };
+          }
+        }
+      }
+
+      // Tile paste if user selected a multiple of the copied range, else paste starting at destStart
+      const selRows = selectionRange.endRow - selectionRange.startRow + 1;
+      const selCols = selectionRange.endCol - selectionRange.startCol + 1;
+      const repeatRows = selRows > clip.rows && selRows % clip.rows === 0 ? selRows / clip.rows : 1;
+      const repeatCols = selCols > clip.cols && selCols % clip.cols === 0 ? selCols / clip.cols : 1;
+
+      for (let rr = 0; rr < repeatRows; rr++) {
+        for (let cc = 0; cc < repeatCols; cc++) {
+          for (let r = 0; r < clip.rows; r++) {
+            for (let c = 0; c < clip.cols; c++) {
+              const targetR = destStartRow + rr * clip.rows + r;
+              const targetC = destStartCol + cc * clip.cols + c;
+              if (targetR > currentTab.rowCount || targetC >= currentTab.colCount) continue;
+              const key = `${colLetter(targetC)}${targetR}`;
+              const srcCell = clip.cells[r]?.[c];
+              if (!srcCell) {
+                batch[key] = valuesOnly ? { v: '' } : null;
+                continue;
+              }
+              const nextVal =
+                typeof srcCell.v === 'string' && srcCell.v.startsWith('=') && !clip.isCut
+                  ? shiftFormulaReferences(srcCell.v, dCol + cc * clip.cols, dRow + rr * clip.rows)
+                  : srcCell.v;
+
+              if (valuesOnly) {
+                batch[key] = { v: typeof nextVal === 'string' && nextVal.startsWith('=') ? evaluateFormula(nextVal) : nextVal };
+              } else {
+                batch[key] = { ...srcCell, v: nextVal };
+              }
+            }
+          }
+        }
+      }
+
+      updateCellsBatch(batch);
+      if (clip.isCut) setCopiedRange(null);
+    },
+    [copiedRange, selectionRange, currentTab.isLocked, currentTab.rowCount, currentTab.colCount, updateCellsBatch, evaluateFormula]
+  );
+
   // Open cell dropdown picker
   const openCellPicker = useCallback(
     (cellKey: string, col: string, el: HTMLElement) => {
@@ -995,7 +1402,7 @@ export function SpreadsheetView() {
         return;
       }
       const rect = el.getBoundingClientRect();
-      const pickerWidth = Math.max(210, rect.width);
+      const pickerWidth = Math.min(window.innerWidth - 16, Math.max(210, rect.width));
       const pickerHeight = 290;
       const left = Math.max(8, Math.min(rect.left, window.innerWidth - pickerWidth - 10));
       const top =
@@ -1016,7 +1423,7 @@ export function SpreadsheetView() {
       setColorPickerAnchor(null);
     } else {
       const rect = e.currentTarget.getBoundingClientRect();
-      const popupWidth = 240;
+      const popupWidth = 256;
       const popupHeight = type === 'text' ? 240 : 290;
       const left = Math.max(8, Math.min(rect.left, window.innerWidth - popupWidth - 10));
       const top =
@@ -1034,10 +1441,7 @@ export function SpreadsheetView() {
       toast.error('Sheet is locked');
       return;
     }
-    const newTabs = workbook.tabs.map((tab) =>
-      tab.id === currentTab.id ? { ...tab, rowCount: tab.rowCount + count } : tab
-    );
-    pushState({ ...workbook, tabs: newTabs });
+    updateTabSettings({ rowCount: currentTab.rowCount + count });
     toast.success(`Added ${count} rows`);
   };
 
@@ -1076,7 +1480,11 @@ export function SpreadsheetView() {
       if (p.row <= row) {
         newData[key] = val;
         if (p.row === row) {
-          newData[`${p.col}${row + 1}`] = { ...val };
+          const v =
+            typeof val.v === 'string' && val.v.startsWith('=')
+              ? shiftFormulaReferences(val.v, 0, 1)
+              : val.v;
+          newData[`${p.col}${row + 1}`] = { ...val, v };
         }
       } else {
         newData[`${p.col}${p.row + 1}`] = val;
@@ -1113,8 +1521,12 @@ export function SpreadsheetView() {
     toast.success(`Row ${row} deleted`);
   };
 
-  // Column operations (Insert, Delete, Sort, Rename)
-  const handleInsertColumn = (atCol: string, after = true) => {
+  // Column operations (Insert, Delete, Sort, AutoFit, Wrap)
+  const handleInsertColumn = (
+    atCol: string,
+    after = true,
+    preset?: { title: string; width: number; wrap?: boolean; align?: 'left' | 'center' | 'right'; dropdown?: ColumnDropdownConfig }
+  ) => {
     if (currentTab.isLocked) {
       toast.error('Sheet is locked');
       return;
@@ -1127,11 +1539,12 @@ export function SpreadsheetView() {
       const newCol = cIdx >= insertIdx ? colLetter(cIdx + 1) : p.col;
       newData[`${newCol}${p.row}`] = val;
     });
-    newData[`${colLetter(insertIdx)}1`] = {
-      v: 'New Column',
+    const insertedCol = colLetter(insertIdx);
+    newData[`${insertedCol}1`] = {
+      v: preset?.title || 'New Column',
       bold: true,
       bg: '#f1f5f9',
-      align: 'center',
+      align: preset?.align || 'center',
     };
 
     const newWidths: Record<string, number> = {};
@@ -1139,13 +1552,21 @@ export function SpreadsheetView() {
       const cIdx = colIndex(c);
       newWidths[cIdx >= insertIdx ? colLetter(cIdx + 1) : c] = w;
     });
-    newWidths[colLetter(insertIdx)] = 140;
+    newWidths[insertedCol] = preset?.width || 140;
 
     const newDropdowns: Record<string, ColumnDropdownConfig> = {};
     Object.entries(currentTab.colDropdowns || {}).forEach(([c, cfg]) => {
       const cIdx = colIndex(c);
       newDropdowns[cIdx >= insertIdx ? colLetter(cIdx + 1) : c] = cfg;
     });
+    if (preset?.dropdown) newDropdowns[insertedCol] = preset.dropdown;
+
+    const newWrap: Record<string, boolean> = {};
+    Object.entries(currentTab.colWrap || {}).forEach(([c, w]) => {
+      const cIdx = colIndex(c);
+      newWrap[cIdx >= insertIdx ? colLetter(cIdx + 1) : c] = w;
+    });
+    if (preset?.wrap) newWrap[insertedCol] = true;
 
     const newTabs = workbook.tabs.map((tab) =>
       tab.id === currentTab.id
@@ -1154,12 +1575,13 @@ export function SpreadsheetView() {
             colCount: tab.colCount + 1,
             colWidths: newWidths,
             colDropdowns: newDropdowns,
+            colWrap: newWrap,
             data: newData,
           }
         : tab
     );
     pushState({ ...workbook, tabs: newTabs });
-    toast.success(`Inserted column ${colLetter(insertIdx)}`);
+    toast.success(`Inserted column ${insertedCol}${preset ? ` (${preset.title})` : ''}`);
   };
 
   const handleDeleteColumn = (targetCol: string) => {
@@ -1197,6 +1619,13 @@ export function SpreadsheetView() {
       else if (cIdx > delIdx) newDropdowns[colLetter(cIdx - 1)] = cfg;
     });
 
+    const newWrap: Record<string, boolean> = {};
+    Object.entries(currentTab.colWrap || {}).forEach(([c, w]) => {
+      const cIdx = colIndex(c);
+      if (cIdx < delIdx) newWrap[c] = w;
+      else if (cIdx > delIdx) newWrap[colLetter(cIdx - 1)] = w;
+    });
+
     const newTabs = workbook.tabs.map((tab) =>
       tab.id === currentTab.id
         ? {
@@ -1204,6 +1633,7 @@ export function SpreadsheetView() {
             colCount: tab.colCount - 1,
             colWidths: newWidths,
             colDropdowns: newDropdowns,
+            colWrap: newWrap,
             data: newData,
           }
         : tab
@@ -1218,7 +1648,6 @@ export function SpreadsheetView() {
       toast.error('Sheet is locked');
       return;
     }
-    // Keep row 1 (header) fixed; sort non-empty rows >= 2
     const populatedRows: number[] = [];
     for (let r = 2; r <= currentTab.rowCount; r++) {
       let hasAny = false;
@@ -1232,8 +1661,8 @@ export function SpreadsheetView() {
     }
 
     populatedRows.sort((rA, rB) => {
-      const vA = String(currentTab.data[`${col}${rA}`]?.v || '').trim().toLowerCase();
-      const vB = String(currentTab.data[`${col}${rB}`]?.v || '').trim().toLowerCase();
+      const vA = getCellDisplay(currentTab.data[`${col}${rA}`]).trim().toLowerCase();
+      const vB = getCellDisplay(currentTab.data[`${col}${rB}`]).trim().toLowerCase();
       if (!vA && !vB) return 0;
       if (!vA) return 1;
       if (!vB) return -1;
@@ -1242,7 +1671,6 @@ export function SpreadsheetView() {
     });
 
     const newData: Record<string, CellFormat> = {};
-    // Preserve row 1
     for (let c = 0; c < currentTab.colCount; c++) {
       const key = `${colLetter(c)}1`;
       if (currentTab.data[key]) newData[key] = currentTab.data[key];
@@ -1262,6 +1690,34 @@ export function SpreadsheetView() {
     );
     pushState({ ...workbook, tabs: newTabs });
     toast.success(`Sorted column ${col} (${direction === 'asc' ? 'A → Z' : 'Z → A'})`);
+  };
+
+  const handleAutoFitColumn = (col: string) => {
+    let maxLen = 6;
+    for (let r = 1; r <= currentTab.rowCount; r++) {
+      const disp = getCellDisplay(currentTab.data[`${col}${r}`]);
+      if (!disp) continue;
+      const lines = disp.split('\n');
+      for (const l of lines) maxLen = Math.max(maxLen, l.length);
+    }
+    const fitted = Math.min(420, Math.max(90, maxLen * 7.5 + 32));
+    updateTabSettings({ colWidths: { ...currentTab.colWidths, [col]: Math.round(fitted) } });
+    toast.success(`Auto-fit Column ${col}`);
+  };
+
+  const handleToggleColumnWrap = (col: string) => {
+    const nextColWrap = !(currentTab.colWrap?.[col]);
+    updateTabSettings({
+      colWrap: { ...(currentTab.colWrap || {}), [col]: nextColWrap },
+    });
+    toast.success(`Text wrap ${nextColWrap ? 'enabled' : 'disabled'} for Column ${col}`);
+  };
+
+  const handleToggleSelectionWrap = () => {
+    const firstCell = currentTab.data[selectedCell];
+    const firstCol = parseCellCoord(selectedCell).col;
+    const currentlyWrapped = isCellWrapped(firstCol, firstCell);
+    updateSelectedRangeFormat({ wrap: !currentlyWrapped });
   };
 
   // Dropdown configuration updates
@@ -1306,7 +1762,6 @@ export function SpreadsheetView() {
 
   const handleSaveNewRecord = (e: React.FormEvent) => {
     e.preventDefault();
-    // Find first empty row >= 2
     let targetRow = 2;
     for (let r = 2; r <= currentTab.rowCount; r++) {
       let rowEmpty = true;
@@ -1348,7 +1803,7 @@ export function SpreadsheetView() {
     toast.success(`Added record at row ${targetRow}`);
   };
 
-  // Tab operations (Add, Rename, Color, Duplicate, Lock, Delete)
+  // Tab operations (Add, Rename, Color, Duplicate, Move, Lock, Delete)
   const handleAddTab = () => {
     const tabCount = workbook.tabs.length + 1;
     const newTabId = `tab_${Date.now()}`;
@@ -1379,20 +1834,40 @@ export function SpreadsheetView() {
   };
 
   const handleDuplicateTab = (tabId: string) => {
-    const src = workbook.tabs.find((t) => t.id === tabId);
-    if (!src) return;
+    const srcIdx = workbook.tabs.findIndex((t) => t.id === tabId);
+    if (srcIdx === -1) return;
+    const src = workbook.tabs[srcIdx];
+    const existingNames = new Set(workbook.tabs.map((t) => t.name.toLowerCase()));
+    const baseName = src.name.replace(/\s*\(Copy(?:\s+\d+)?\)$/i, '').trim();
+    let copyName = `${baseName} (Copy)`;
+    let counter = 2;
+    while (existingNames.has(copyName.toLowerCase())) {
+      copyName = `${baseName} (Copy ${counter++})`;
+    }
     const copy: SheetTab = {
       ...JSON.parse(JSON.stringify(src)),
       id: `tab_${Date.now()}`,
-      name: `${src.name} (Copy)`,
+      name: copyName,
       isLocked: false,
     };
+    const nextTabs = [...workbook.tabs];
+    nextTabs.splice(srcIdx + 1, 0, copy);
     pushState({
       ...workbook,
       activeTab: copy.id,
-      tabs: [...workbook.tabs, copy],
+      tabs: nextTabs,
     });
-    toast.success(`Duplicated "${src.name}"`);
+    setSelectedCell('A2');
+    toast.success(`Duplicated "${src.name}" as "${copyName}"`);
+  };
+
+  const handleMoveTab = (tabId: string, dir: -1 | 1) => {
+    const idx = workbook.tabs.findIndex((t) => t.id === tabId);
+    const nextIdx = idx + dir;
+    if (idx === -1 || nextIdx < 0 || nextIdx >= workbook.tabs.length) return;
+    const nextTabs = [...workbook.tabs];
+    [nextTabs[idx], nextTabs[nextIdx]] = [nextTabs[nextIdx], nextTabs[idx]];
+    pushState({ ...workbook, tabs: nextTabs });
   };
 
   const handleRenameTab = (tabId: string, nextName: string) => {
@@ -1450,10 +1925,6 @@ export function SpreadsheetView() {
 
   // Templates & Reset Master
   const handleLoadTemplate = (key: string) => {
-    if (currentTab.isLocked) {
-      toast.error('Unlock this sheet tab before loading a template.');
-      return;
-    }
     const tmpl = TEMPLATES[key];
     if (!tmpl) return;
     const newTab: SheetTab = {
@@ -1466,12 +1937,12 @@ export function SpreadsheetView() {
       activeTab: newTab.id,
       tabs: [...workbook.tabs, newTab],
     });
-    setShowTemplates(false);
+    setShowFileMenu(false);
     toast.success(`Added new tab from template: ${tmpl.title}`);
   };
 
   const handleRestoreMasterSchedule = async () => {
-    setShowTemplates(false);
+    setShowFileMenu(false);
     try {
       const res = await api<any>(`/sheets/${docId}/reset-master`, { method: 'POST' });
       if (res?.data?.tabs) {
@@ -1546,7 +2017,7 @@ export function SpreadsheetView() {
     toast.success('Exported current sheet to CSV');
   };
 
-  // Import CSV (with full RFC-4180 multi-line/quote support)
+  // Import CSV
   const handleImportCsv = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (currentTab.isLocked) {
       toast.error('Unlock this sheet tab before importing CSV.');
@@ -1610,82 +2081,114 @@ export function SpreadsheetView() {
         }
       }
 
-      if (showTemplates || showSearch || dropdownEditorCol || showAddRecord) {
+      if (showFileMenu || showSearch || dropdownEditorCol || showAddRecord || showCustomizeSheet) {
         if (e.key === 'Escape') {
-          setShowTemplates(false);
+          setShowFileMenu(false);
           setShowSearch(false);
         }
         return;
       }
 
-      const { col, row } = parseCellCoord(selectedCell);
+      const { col, row } = parseCellCoord(selectionFocus);
       const cIdx = colIndex(col);
 
       if (isEditing) {
+        if (e.key === 'Enter' && (e.altKey || e.shiftKey)) {
+          // Insert newline when editing inline textarea
+          if (target && target === cellInputRef.current && target.tagName === 'TEXTAREA') {
+            return;
+          }
+          e.preventDefault();
+          const next = `${editValue}\n`;
+          setEditValue(next);
+          setFormulaValue(next);
+          return;
+        }
         if (e.key === 'Enter') {
           e.preventDefault();
-          commitEdit(editValue);
-          setSelectedCell(`${col}${Math.min(row + 1, currentTab.rowCount)}`);
+          commitEdit(editSource === 'formula' ? formulaValue : editValue);
+          const { col: aCol, row: aRow } = parseCellCoord(selectionAnchor);
+          setSelectedCell(`${aCol}${Math.min(aRow + 1, currentTab.rowCount)}`);
         } else if (e.key === 'Tab') {
           e.preventDefault();
-          commitEdit(editValue);
-          setSelectedCell(`${colLetter(Math.min(cIdx + 1, currentTab.colCount - 1))}${row}`);
+          commitEdit(editSource === 'formula' ? formulaValue : editValue);
+          const { col: aCol, row: aRow } = parseCellCoord(selectionAnchor);
+          setSelectedCell(`${colLetter(Math.min(colIndex(aCol) + 1, currentTab.colCount - 1))}${aRow}`);
         } else if (e.key === 'Escape') {
           e.preventDefault();
           setIsEditing(false);
+          setEditSource(null);
           const cell = currentTab.data[selectedCell];
-          setEditValue(cell?.v !== undefined ? String(cell.v) : '');
+          const orig = cell?.v !== undefined ? String(cell.v) : '';
+          setEditValue(orig);
+          setFormulaValue(orig);
         }
         return;
       }
 
+      const moveSelection = (nextCoord: string) => {
+        if (e.shiftKey) {
+          setSelectionFocus(nextCoord);
+        } else {
+          setSelectedCell(nextCoord);
+        }
+      };
+
       if (e.key === 'ArrowDown') {
         e.preventDefault();
-        setSelectedCell(`${col}${Math.min(row + 1, currentTab.rowCount)}`);
+        moveSelection(`${col}${Math.min(row + 1, currentTab.rowCount)}`);
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
-        setSelectedCell(`${col}${Math.max(row - 1, 1)}`);
+        moveSelection(`${col}${Math.max(row - 1, 1)}`);
       } else if (e.key === 'ArrowRight') {
         e.preventDefault();
-        setSelectedCell(`${colLetter(Math.min(cIdx + 1, currentTab.colCount - 1))}${row}`);
+        moveSelection(`${colLetter(Math.min(cIdx + 1, currentTab.colCount - 1))}${row}`);
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault();
-        setSelectedCell(`${colLetter(Math.max(cIdx - 1, 0))}${row}`);
-      } else if (e.key === 'Enter') {
+        moveSelection(`${colLetter(Math.max(cIdx - 1, 0))}${row}`);
+      } else if (e.key === 'Tab') {
+        e.preventDefault();
+        setSelectedCell(`${colLetter(Math.min(cIdx + (e.shiftKey ? -1 : 1), currentTab.colCount - 1))}${row}`);
+      } else if (e.key === 'Enter' || e.key === 'F2') {
         e.preventDefault();
         if (currentTab.isLocked) {
           toast.error('Sheet is locked');
           return;
         }
+        setEditSource('cell');
         setIsEditing(true);
         setTimeout(() => cellInputRef.current?.focus({ preventScroll: true }), 10);
       } else if (e.key === 'Delete' || e.key === 'Backspace') {
         e.preventDefault();
         if (currentTab.isLocked) return;
-        updateCell(selectedCell, { v: '' });
+        updateSelectedRangeFormat({ v: '' });
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault();
         handleUndo();
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
         e.preventDefault();
         handleRedo();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd') {
+        e.preventDefault();
+        handleFillDown();
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
         e.preventDefault();
-        setCopiedCell(currentTab.data[selectedCell] ? { ...currentTab.data[selectedCell] } : { v: '' });
-        toast.info(`Copied ${selectedCell}`, { duration: 1200 });
+        handleCopyRange(false);
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'x') {
+        e.preventDefault();
+        handleCopyRange(true);
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') {
-        if (copiedCell && !currentTab.isLocked) {
-          e.preventDefault();
-          updateCell(selectedCell, copiedCell);
-        }
+        e.preventDefault();
+        handlePasteRange(e.shiftKey);
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') {
         e.preventDefault();
-        updateCell(selectedCell, { bold: !currentTab.data[selectedCell]?.bold });
+        updateSelectedRangeFormat({ bold: !currentTab.data[selectedCell]?.bold });
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'i') {
         e.preventDefault();
-        updateCell(selectedCell, { italic: !currentTab.data[selectedCell]?.italic });
+        updateSelectedRangeFormat({ italic: !currentTab.data[selectedCell]?.italic });
       } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
         if (currentTab.isLocked) return;
+        setEditSource('cell');
         setIsEditing(true);
         setEditValue(e.key);
         setFormulaValue(e.key);
@@ -1694,18 +2197,26 @@ export function SpreadsheetView() {
     },
     [
       selectedCell,
+      selectionAnchor,
+      selectionFocus,
       isEditing,
+      editSource,
       editValue,
+      formulaValue,
       currentTab,
       commitEdit,
       handleUndo,
       handleRedo,
-      updateCell,
-      copiedCell,
-      showTemplates,
+      handleFillDown,
+      handleCopyRange,
+      handlePasteRange,
+      updateSelectedRangeFormat,
+      setSelectedCell,
+      showFileMenu,
       showSearch,
       dropdownEditorCol,
       showAddRecord,
+      showCustomizeSheet,
     ]
   );
 
@@ -1715,7 +2226,7 @@ export function SpreadsheetView() {
     const clientX = 'touches' in e ? e.touches[0].clientX : e.clientX;
     setResizingCol(col);
     setResizeStartX(clientX);
-    setResizeStartWidth(currentTab.colWidths[col] || 120);
+    setResizeStartWidth(currentTab.colWidths[col] || 130);
   };
 
   useEffect(() => {
@@ -1748,8 +2259,68 @@ export function SpreadsheetView() {
     };
   }, [resizingCol, resizeStartX, resizeStartWidth, currentTab.id]);
 
+  // Row resizing handlers
+  const handleRowResizeStart = (e: React.MouseEvent | React.TouchEvent, rowNum: number) => {
+    e.stopPropagation();
+    const clientY = 'touches' in e ? e.touches[0].clientY : e.clientY;
+    setResizingRow(rowNum);
+    setResizeStartY(clientY);
+    setResizeStartHeight(currentTab.rowHeights?.[String(rowNum)] || 30);
+  };
+
+  useEffect(() => {
+    if (resizingRow === null) return;
+    const handleMove = (e: MouseEvent | TouchEvent) => {
+      const clientY = 'touches' in e ? e.touches[0].clientY : (e as MouseEvent).clientY;
+      const newHeight = Math.max(24, Math.min(260, resizeStartHeight + (clientY - resizeStartY)));
+      setWorkbook((prev) => ({
+        ...prev,
+        tabs: prev.tabs.map((tab) =>
+          tab.id === currentTab.id
+            ? { ...tab, rowHeights: { ...(tab.rowHeights || {}), [String(resizingRow)]: newHeight } }
+            : tab
+        ),
+      }));
+    };
+    const handleEnd = () => {
+      setResizingRow(null);
+      setSaveStatus('dirty');
+    };
+    window.addEventListener('mousemove', handleMove);
+    window.addEventListener('mouseup', handleEnd);
+    window.addEventListener('touchmove', handleMove, { passive: false });
+    window.addEventListener('touchend', handleEnd);
+    return () => {
+      window.removeEventListener('mousemove', handleMove);
+      window.removeEventListener('mouseup', handleEnd);
+      window.removeEventListener('touchmove', handleMove);
+      window.removeEventListener('touchend', handleEnd);
+    };
+  }, [resizingRow, resizeStartY, resizeStartHeight, currentTab.id]);
+
   const activeCellFormat = currentTab.data[selectedCell] || {};
   const activeColConfig = dropdownEditorCol ? currentTab.colDropdowns?.[dropdownEditorCol] : undefined;
+  const activeCellIsWrapped = isCellWrapped(parseCellCoord(selectedCell).col, activeCellFormat);
+
+  const selectionLabel = useMemo(() => {
+    return formatRangeRef(selectionRange);
+  }, [selectionRange]);
+
+  const formulaLivePreview = useMemo(() => {
+    const expr = isEditing ? (editSource === 'formula' ? formulaValue : editValue) : formulaValue;
+    if (!expr.startsWith('=') || expr.length < 2) return null;
+    return String(evaluateFormula(expr));
+  }, [isEditing, editSource, formulaValue, editValue, evaluateFormula]);
+
+  const defaultRowMinHeightClass =
+    currentTab.rowDensity === 'comfortable'
+      ? 'min-h-[42px]'
+      : currentTab.rowDensity === 'compact'
+      ? 'min-h-[26px]'
+      : 'min-h-[30px]';
+
+  const defaultRowHeightPx =
+    currentTab.rowDensity === 'comfortable' ? 42 : currentTab.rowDensity === 'compact' ? 26 : 30;
 
   return (
     <div
@@ -1764,29 +2335,29 @@ export function SpreadsheetView() {
       className={`spreadsheet-container outline-hidden flex flex-col w-full max-w-full overflow-hidden shadow-sm transition-all duration-200 select-none ${
         isFullscreen
           ? 'fixed inset-0 z-[9999] h-screen w-screen rounded-none border-0'
-          : 'h-full max-h-full min-h-0 flex-1 rounded-2xl border'
+          : 'h-full max-h-full min-h-0 flex-1 rounded-xl sm:rounded-2xl border'
       } ${
         isDark ? 'bg-[#0d1016] border-zinc-800 text-zinc-100' : 'bg-white border-stone-200 text-stone-900'
       }`}
     >
-      {/* 1. TOP HEADER & ACTION BAR */}
+      {/* 1. TOP HEADER & ACTION BAR (Laptop & Mobile Friendly) */}
       <div
-        className={`px-3 sm:px-4 py-2.5 flex flex-col md:flex-row md:items-center md:justify-between gap-2.5 border-b shrink-0 ${
+        className={`px-2.5 sm:px-3.5 py-1.5 sm:py-2 flex flex-wrap items-center justify-between gap-2 border-b shrink-0 ${
           isDark ? 'bg-[#12161f] border-zinc-800' : 'bg-gradient-to-r from-stone-50 via-white to-emerald-50/40 border-stone-200'
         }`}
       >
-        <div className="flex items-center gap-2.5 min-w-0 w-full md:w-auto">
+        <div className="flex items-center gap-2 min-w-0">
           <div
-            className="flex items-center justify-center h-9 w-9 rounded-xl shadow-xs shrink-0 text-white"
+            className="flex items-center justify-center h-8 w-8 rounded-lg shadow-xs shrink-0 text-white"
             style={{
               background: `linear-gradient(135deg, ${currentTab.color || '#10b981'}, #0f172a)`,
             }}
           >
-            <FileSpreadsheet size={18} />
+            <FileSpreadsheet size={16} />
           </div>
 
-          <div className="flex flex-col min-w-0 flex-1">
-            <div className="flex items-center gap-2 min-w-0">
+          <div className="flex flex-col min-w-0">
+            <div className="flex items-center gap-1.5 min-w-0">
               {isEditingTitle ? (
                 <input
                   type="text"
@@ -1803,7 +2374,7 @@ export function SpreadsheetView() {
                       handleSave(workbook, title);
                     }
                   }}
-                  className={`text-sm font-bold px-2 py-0.5 rounded-md outline-hidden border max-w-[180px] ${
+                  className={`text-xs sm:text-sm font-bold px-2 py-0.5 rounded-md outline-hidden border max-w-[180px] ${
                     isDark ? 'bg-zinc-800 border-zinc-700 text-white' : 'bg-white border-stone-300'
                   }`}
                 />
@@ -1811,15 +2382,15 @@ export function SpreadsheetView() {
                 <h1
                   onClick={() => setIsEditingTitle(true)}
                   title="Click to rename workbook"
-                  className="text-sm sm:text-base font-bold tracking-tight hover:opacity-80 cursor-pointer flex items-center gap-1.5 min-w-0"
+                  className="text-xs sm:text-sm font-bold tracking-tight hover:opacity-80 cursor-pointer flex items-center gap-1 min-w-0"
                 >
-                  <span className="truncate">{title}</span>
-                  <Pencil size={11} className="text-zinc-400 shrink-0" />
+                  <span className="truncate max-w-[150px] sm:max-w-[230px]">{title}</span>
+                  <Pencil size={10} className="text-zinc-400 shrink-0" />
                 </h1>
               )}
 
               <span
-                className={`text-[11px] font-semibold flex items-center gap-1 px-2 py-0.5 rounded-full shrink-0 ${
+                className={`text-[10px] font-semibold flex items-center gap-1 px-1.5 py-0.5 rounded-full shrink-0 ${
                   saveStatus === 'saved'
                     ? 'text-emerald-600 dark:text-emerald-400 bg-emerald-500/10'
                     : saveStatus === 'saving'
@@ -1827,45 +2398,72 @@ export function SpreadsheetView() {
                     : 'text-zinc-500 bg-zinc-500/10'
                 }`}
               >
-                {saveStatus === 'saved' && <Check size={11} />}
+                {saveStatus === 'saved' && <Check size={10} />}
                 <span>{saveStatus === 'saved' ? 'Saved' : saveStatus === 'saving' ? 'Saving…' : 'Unsaved'}</span>
               </span>
             </div>
 
-            <div className="flex items-center gap-2 text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5 truncate">
+            <div className="flex items-center gap-1.5 text-[10.5px] text-zinc-500 dark:text-zinc-400 truncate">
               <span
                 className="inline-block w-2 h-2 rounded-full shrink-0"
                 style={{ backgroundColor: currentTab.color || '#10b981' }}
               />
-              <span className="font-semibold text-stone-700 dark:text-zinc-200 truncate">{currentTab.name}</span>
+              <span className="font-semibold text-stone-700 dark:text-zinc-200 truncate max-w-[120px] sm:max-w-[180px]">
+                {currentTab.name}
+              </span>
               {currentTab.isLocked && (
-                <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[10px] font-semibold bg-amber-500/15 text-amber-500 border border-amber-500/30 shrink-0">
-                  <Lock size={10} /> Locked
+                <span className="inline-flex items-center gap-0.5 px-1 py-0 rounded text-[9.5px] font-semibold bg-amber-500/15 text-amber-500 border border-amber-500/30 shrink-0">
+                  <Lock size={9} /> Locked
                 </span>
               )}
               <span className="shrink-0">•</span>
               <span className="shrink-0">{workbook.tabs.length} sheets</span>
-              <span className="hidden sm:inline shrink-0">•</span>
-              <span className="hidden sm:inline truncate">Click status cells for dropdowns</span>
             </div>
           </div>
         </div>
 
-        {/* Action Controls (Swipeable row on mobile, wrapped/right-aligned on desktop) */}
-        <div
-          className="flex items-center gap-1.5 w-full md:w-auto overflow-x-auto md:overflow-visible md:flex-wrap md:justify-end scrollbar-none pb-0.5 md:pb-0"
-          style={{ WebkitOverflowScrolling: 'touch' }}
-        >
+        {/* Action Controls (Cleanly wraps/adapts for small 1024-1366px laptops & mobile) */}
+        <div className="flex items-center gap-1 sm:gap-1.5 flex-wrap justify-end">
           {/* Primary "+ Add Record" CTA */}
           <button
             type="button"
             onClick={handleOpenAddRecord}
             disabled={currentTab.isLocked}
-            className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-semibold rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white shadow-xs transition-all active:scale-95 disabled:opacity-40 cursor-pointer shrink-0"
+            className="flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white shadow-xs transition-all active:scale-95 disabled:opacity-40 cursor-pointer shrink-0"
           >
-            <Plus size={14} />
+            <Plus size={13} />
             <span>Add</span>
             <span className="hidden sm:inline">Record</span>
+          </button>
+
+          {/* Duplicate Current Sheet */}
+          <button
+            type="button"
+            onClick={() => handleDuplicateTab(currentTab.id)}
+            title="Duplicate current sheet tab"
+            className={`flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-lg border transition-all cursor-pointer shrink-0 ${
+              isDark
+                ? 'bg-zinc-800 hover:bg-zinc-700 border-zinc-700 text-zinc-200'
+                : 'bg-white hover:bg-stone-100 border-stone-300 text-stone-700'
+            }`}
+          >
+            <CopyPlus size={12} className="text-sky-500 shrink-0" />
+            <span className="hidden sm:inline">Duplicate</span>
+          </button>
+
+          {/* Customize Sheet Modal */}
+          <button
+            type="button"
+            onClick={() => setShowCustomizeSheet(true)}
+            title="Customize sheet appearance, freeze panes, wrap, density & quick columns"
+            className={`flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-lg border transition-all cursor-pointer shrink-0 ${
+              isDark
+                ? 'bg-zinc-800 hover:bg-zinc-700 border-zinc-700 text-zinc-200'
+                : 'bg-white hover:bg-stone-100 border-stone-300 text-stone-700'
+            }`}
+          >
+            <Settings2 size={12} className="text-emerald-500 shrink-0" />
+            <span className="hidden md:inline">Customize</span>
           </button>
 
           {/* Customize Dropdowns Button */}
@@ -1873,32 +2471,32 @@ export function SpreadsheetView() {
             type="button"
             onClick={() => setDropdownEditorCol(parseCellCoord(selectedCell).col)}
             title="Add, edit, or customize column dropdowns"
-            className={`flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-all cursor-pointer shrink-0 ${
+            className={`flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-lg border transition-all cursor-pointer shrink-0 ${
               isDark
                 ? 'bg-zinc-800 hover:bg-zinc-700 border-zinc-700 text-zinc-200'
                 : 'bg-white hover:bg-stone-100 border-stone-300 text-stone-700'
             }`}
           >
-            <SlidersHorizontal size={13} className="text-violet-500 shrink-0" />
-            <span className="hidden md:inline">Dropdowns</span>
+            <SlidersHorizontal size={12} className="text-violet-500 shrink-0" />
+            <span className="hidden lg:inline">Dropdowns</span>
           </button>
 
           {/* Search Toggle */}
           <div className="relative shrink-0">
             {showSearch ? (
               <div
-                className={`flex items-center gap-1 rounded-lg px-2 py-1 border ${
+                className={`flex items-center gap-1 rounded-lg px-2 py-0.5 border ${
                   isDark ? 'bg-zinc-800 border-zinc-700 text-zinc-100' : 'bg-white border-stone-300 text-stone-900'
                 }`}
               >
-                <Search size={13} className="text-zinc-400" />
+                <Search size={12} className="text-zinc-400" />
                 <input
                   type="text"
                   placeholder="Find…"
                   value={searchQuery}
                   autoFocus
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  className="text-xs bg-transparent outline-hidden w-24 sm:w-32"
+                  className="text-[11px] bg-transparent outline-hidden w-20 sm:w-28"
                 />
                 <button
                   onClick={() => {
@@ -1907,7 +2505,7 @@ export function SpreadsheetView() {
                   }}
                   className="text-zinc-400 hover:text-zinc-200"
                 >
-                  <X size={12} />
+                  <X size={11} />
                 </button>
               </div>
             ) : (
@@ -1920,82 +2518,73 @@ export function SpreadsheetView() {
                     : 'border-stone-300 bg-white hover:bg-stone-100 text-stone-600'
                 }`}
               >
-                <Search size={14} />
+                <Search size={13} />
               </button>
             )}
           </div>
 
-          {/* Templates / Restore Master */}
+          {/* File, Import/Export & Templates Dropdown (keeps laptop top bar crisp!) */}
           <div className="relative shrink-0">
             <button
               onClick={(e) => {
                 e.stopPropagation();
-                if (showTemplates) {
-                  setShowTemplates(false);
-                  setTemplatesAnchor(null);
+                if (showFileMenu) {
+                  setShowFileMenu(false);
+                  setFileMenuAnchor(null);
                 } else {
                   const rect = e.currentTarget.getBoundingClientRect();
-                  const menuW = 288;
-                  setTemplatesAnchor({
+                  const menuW = 280;
+                  setFileMenuAnchor({
                     top: rect.bottom + 6,
                     left: Math.max(8, Math.min(rect.right - menuW, window.innerWidth - menuW - 8)),
                   });
-                  setShowTemplates(true);
+                  setShowFileMenu(true);
                 }
               }}
-              title="Templates & Master Reset"
-              className={`flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-all cursor-pointer shrink-0 ${
+              title="Templates, Import CSV, Export Excel/CSV & Reset"
+              className={`flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-lg border transition-all cursor-pointer shrink-0 ${
                 isDark
                   ? 'bg-zinc-800 hover:bg-zinc-700 border-zinc-700 text-zinc-200'
                   : 'bg-white hover:bg-stone-100 border-stone-300 text-stone-700'
               }`}
             >
-              <Sparkles size={13} className="text-emerald-500 shrink-0" />
-              <span className="hidden lg:inline">Templates</span>
+              <Sparkles size={12} className="text-emerald-500 shrink-0" />
+              <span className="hidden sm:inline">File &amp; Templates</span>
               <ChevronDown size={11} />
             </button>
           </div>
 
-          {/* CSV Import */}
-          <label
-            title="Import CSV into current tab"
-            className={`cursor-pointer flex items-center gap-1 px-2 py-1.5 text-xs font-medium rounded-lg border transition-all shrink-0 ${
-              isDark
-                ? 'bg-zinc-800 hover:bg-zinc-700 border-zinc-700 text-zinc-200'
-                : 'bg-white hover:bg-stone-100 border-stone-300 text-stone-700'
-            }`}
-          >
-            <Upload size={13} />
-            <span className="hidden xl:inline">Import</span>
-            <input type="file" accept=".csv" onChange={handleImportCsv} className="hidden" />
-          </label>
-
-          {/* Export Multi-Tab Excel (.xlsx) */}
+          {/* Quick .xlsx Download on wider screens */}
           <button
             onClick={handleExportXlsx}
             disabled={exportingXlsx}
             title="Download all sheets as Excel (.xlsx)"
-            className={`flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-all cursor-pointer disabled:opacity-50 shrink-0 ${
+            className={`hidden xl:flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-lg border transition-all cursor-pointer disabled:opacity-50 shrink-0 ${
               isDark
                 ? 'bg-zinc-800 hover:bg-zinc-700 border-zinc-700 text-emerald-400'
                 : 'bg-white hover:bg-emerald-50 border-stone-300 text-emerald-700'
             }`}
           >
-            <Download size={13} />
-            <span className="hidden sm:inline">.xlsx</span>
+            <Download size={12} />
+            <span>.xlsx</span>
           </button>
 
-          {/* Export CSV */}
+          {/* Toggle KPI Stats Bar (Saves vertical space on small laptops) */}
           <button
-            onClick={handleExportCsv}
-            title="Export current tab as CSV"
-            className={`hidden md:flex items-center gap-1 px-2 py-1.5 text-xs font-medium rounded-lg border transition-all cursor-pointer shrink-0 ${
-              isDark
-                ? 'bg-zinc-800 hover:bg-zinc-700 border-zinc-700 text-zinc-200'
-                : 'bg-white hover:bg-stone-100 border-stone-300 text-stone-700'
+            type="button"
+            onClick={() => setShowKpiBar((v) => !v)}
+            title={showKpiBar ? 'Hide summary strip for more grid space' : 'Show summary strip'}
+            className={`p-1.5 rounded-lg border transition-all cursor-pointer shrink-0 ${
+              showKpiBar
+                ? isDark
+                  ? 'bg-zinc-800 border-zinc-700 text-sky-400'
+                  : 'bg-white border-stone-300 text-sky-600'
+                : isDark
+                ? 'bg-zinc-800 border-zinc-700 text-zinc-400'
+                : 'bg-white border-stone-300 text-stone-500'
             }`}
           >
-            <span>.csv</span>
+            <BarChart2 size={13} />
           </button>
 
           {/* Lock Toggle */}
@@ -2010,7 +2599,7 @@ export function SpreadsheetView() {
                 : 'bg-white hover:bg-stone-100 border-stone-300 text-stone-600'
             }`}
           >
-            {currentTab.isLocked ? <Lock size={14} /> : <Unlock size={14} />}
+            {currentTab.isLocked ? <Lock size={13} /> : <Unlock size={13} />}
           </button>
 
           {/* Fullscreen Toggle */}
@@ -2025,128 +2614,128 @@ export function SpreadsheetView() {
                 : 'bg-white hover:bg-stone-100 border-stone-300 text-stone-600'
             }`}
           >
-            {isFullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+            {isFullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
           </button>
 
           {/* Save */}
           <button
             onClick={() => handleSave()}
             disabled={saveStatus === 'saving'}
-            className="flex items-center gap-1 px-2.5 sm:px-3 py-1.5 text-xs font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white shadow-xs transition-all active:scale-95 cursor-pointer shrink-0"
+            className="flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white shadow-xs transition-all active:scale-95 cursor-pointer shrink-0"
           >
-            <Save size={13} />
+            <Save size={12} />
             <span>Save</span>
           </button>
         </div>
       </div>
 
-      {/* 1B. CREATIVE PROGRESS KPI & QUICK FILTER STRIP */}
-      <div
-        className={`px-3 sm:px-4 py-1.5 sm:py-2 flex items-center justify-between gap-2 border-b shrink-0 text-xs overflow-x-auto sm:overflow-visible sm:flex-wrap scrollbar-none ${
-          isDark ? 'bg-[#10131b] border-zinc-800/90' : 'bg-stone-50/60 border-stone-200/80'
-        }`}
-        style={{ WebkitOverflowScrolling: 'touch' }}
-      >
-        {/* Live Progress Counters */}
-        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 sm:shrink sm:flex-wrap">
-          <button
-            type="button"
-            onClick={() => setStatusFilter('all')}
-            className={`px-2.5 py-1 rounded-full font-semibold transition-all cursor-pointer border whitespace-nowrap shrink-0 ${
-              statusFilter === 'all'
-                ? 'bg-stone-900 text-white border-stone-900 dark:bg-zinc-100 dark:text-zinc-900 dark:border-zinc-100'
-                : 'bg-white/70 dark:bg-zinc-800/70 text-stone-600 dark:text-zinc-300 border-stone-200 dark:border-zinc-700 hover:bg-stone-100 dark:hover:bg-zinc-800'
-            }`}
-          >
-            All Items ({tabStats.totalContent})
-          </button>
+      {/* 1B. CREATIVE PROGRESS KPI & QUICK FILTER STRIP (Collapsible for Small Laptops) */}
+      {showKpiBar && (
+        <div
+          className={`px-2.5 sm:px-3.5 py-1 flex items-center justify-between gap-2 border-b shrink-0 text-[11px] overflow-x-auto scrollbar-none ${
+            isDark ? 'bg-[#10131b] border-zinc-800/90' : 'bg-stone-50/60 border-stone-200/80'
+          }`}
+          style={{ WebkitOverflowScrolling: 'touch' }}
+        >
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setStatusFilter('all')}
+              className={`px-2 py-0.5 rounded-full font-semibold transition-all cursor-pointer border whitespace-nowrap shrink-0 ${
+                statusFilter === 'all'
+                  ? 'bg-stone-900 text-white border-stone-900 dark:bg-zinc-100 dark:text-zinc-900 dark:border-zinc-100'
+                  : 'bg-white/70 dark:bg-zinc-800/70 text-stone-600 dark:text-zinc-300 border-stone-200 dark:border-zinc-700 hover:bg-stone-100 dark:hover:bg-zinc-800'
+              }`}
+            >
+              All ({tabStats.totalContent})
+            </button>
 
-          <button
-            type="button"
-            onClick={() => setStatusFilter(statusFilter === 'posted' ? 'all' : 'posted')}
-            className={`px-2.5 py-1 rounded-full font-semibold transition-all cursor-pointer border whitespace-nowrap shrink-0 ${
-              statusFilter === 'posted'
-                ? 'bg-emerald-600 text-white border-emerald-600'
-                : 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/25 hover:bg-emerald-500/20'
-            }`}
-          >
-            Posted: {tabStats.posted}
-          </button>
+            <button
+              type="button"
+              onClick={() => setStatusFilter(statusFilter === 'posted' ? 'all' : 'posted')}
+              className={`px-2 py-0.5 rounded-full font-semibold transition-all cursor-pointer border whitespace-nowrap shrink-0 ${
+                statusFilter === 'posted'
+                  ? 'bg-emerald-600 text-white border-emerald-600'
+                  : 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/25 hover:bg-emerald-500/20'
+              }`}
+            >
+              Posted: {tabStats.posted}
+            </button>
 
-          <button
-            type="button"
-            onClick={() => setStatusFilter(statusFilter === 'done' ? 'all' : 'done')}
-            className={`px-2.5 py-1 rounded-full font-semibold transition-all cursor-pointer border whitespace-nowrap shrink-0 ${
-              statusFilter === 'done'
-                ? 'bg-teal-600 text-white border-teal-600'
-                : 'bg-teal-500/10 text-teal-700 dark:text-teal-400 border-teal-500/25 hover:bg-teal-500/20'
-            }`}
-          >
-            Done / Approved: {tabStats.done}
-          </button>
+            <button
+              type="button"
+              onClick={() => setStatusFilter(statusFilter === 'done' ? 'all' : 'done')}
+              className={`px-2 py-0.5 rounded-full font-semibold transition-all cursor-pointer border whitespace-nowrap shrink-0 ${
+                statusFilter === 'done'
+                  ? 'bg-teal-600 text-white border-teal-600'
+                  : 'bg-teal-500/10 text-teal-700 dark:text-teal-400 border-teal-500/25 hover:bg-teal-500/20'
+              }`}
+            >
+              Done: {tabStats.done}
+            </button>
 
-          <button
-            type="button"
-            onClick={() => setStatusFilter(statusFilter === 'in_progress' ? 'all' : 'in_progress')}
-            className={`px-2.5 py-1 rounded-full font-semibold transition-all cursor-pointer border whitespace-nowrap shrink-0 ${
-              statusFilter === 'in_progress'
-                ? 'bg-sky-600 text-white border-sky-600'
-                : 'bg-sky-500/10 text-sky-700 dark:text-sky-400 border-sky-500/25 hover:bg-sky-500/20'
-            }`}
-          >
-            In Progress: {tabStats.inProgress}
-          </button>
+            <button
+              type="button"
+              onClick={() => setStatusFilter(statusFilter === 'in_progress' ? 'all' : 'in_progress')}
+              className={`px-2 py-0.5 rounded-full font-semibold transition-all cursor-pointer border whitespace-nowrap shrink-0 ${
+                statusFilter === 'in_progress'
+                  ? 'bg-sky-600 text-white border-sky-600'
+                  : 'bg-sky-500/10 text-sky-700 dark:text-sky-400 border-sky-500/25 hover:bg-sky-500/20'
+              }`}
+            >
+              In Progress: {tabStats.inProgress}
+            </button>
 
-          <button
-            type="button"
-            onClick={() => setStatusFilter(statusFilter === 'pending' ? 'all' : 'pending')}
-            className={`px-2.5 py-1 rounded-full font-semibold transition-all cursor-pointer border whitespace-nowrap shrink-0 ${
-              statusFilter === 'pending'
-                ? 'bg-amber-600 text-white border-amber-600'
-                : 'bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/25 hover:bg-amber-500/20'
-            }`}
-          >
-            Pending: {tabStats.pending}
-          </button>
-        </div>
-
-        {/* Completion Progress Bar + Hide Empty Toggle */}
-        <div className="flex items-center gap-3 shrink-0">
-          <div className="hidden lg:flex items-center gap-2">
-            <span className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
-              Completion {tabStats.completedPct}%
-            </span>
-            <div className="w-28 h-2 rounded-full bg-stone-200 dark:bg-zinc-800 overflow-hidden">
-              <div
-                className="h-full rounded-full transition-all duration-500"
-                style={{
-                  width: `${tabStats.completedPct}%`,
-                  background: `linear-gradient(90deg, ${currentTab.color || '#10b981'}, #06b6d4)`,
-                }}
-              />
-            </div>
+            <button
+              type="button"
+              onClick={() => setStatusFilter(statusFilter === 'pending' ? 'all' : 'pending')}
+              className={`px-2 py-0.5 rounded-full font-semibold transition-all cursor-pointer border whitespace-nowrap shrink-0 ${
+                statusFilter === 'pending'
+                  ? 'bg-amber-600 text-white border-amber-600'
+                  : 'bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/25 hover:bg-amber-500/20'
+              }`}
+            >
+              Pending: {tabStats.pending}
+            </button>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setHideEmptyRows((v) => !v)}
-            className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-              hideEmptyRows
-                ? 'bg-violet-500/15 text-violet-600 dark:text-violet-300 border-violet-500/35'
-                : isDark
-                ? 'bg-zinc-800/80 border-zinc-700 text-zinc-400 hover:text-zinc-200'
-                : 'bg-white border-stone-200 text-stone-600 hover:bg-stone-100'
-            }`}
-          >
-            <ListFilter size={12} />
-            <span>{hideEmptyRows ? 'Showing Filled Rows' : 'Hide Blank Rows'}</span>
-          </button>
-        </div>
-      </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <div className="hidden lg:flex items-center gap-1.5">
+              <span className="text-[10.5px] font-medium text-zinc-500 dark:text-zinc-400">
+                {tabStats.completedPct}%
+              </span>
+              <div className="w-20 h-1.5 rounded-full bg-stone-200 dark:bg-zinc-800 overflow-hidden">
+                <div
+                  className="h-full rounded-full transition-all duration-500"
+                  style={{
+                    width: `${tabStats.completedPct}%`,
+                    background: `linear-gradient(90deg, ${currentTab.color || '#10b981'}, #06b6d4)`,
+                  }}
+                />
+              </div>
+            </div>
 
-      {/* 2. FORMATTING & STRUCTURE RIBBON */}
+            <button
+              type="button"
+              onClick={() => setHideEmptyRows((v) => !v)}
+              className={`flex items-center gap-1 px-2 py-0.5 rounded-md text-[10.5px] font-medium border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                hideEmptyRows
+                  ? 'bg-violet-500/15 text-violet-600 dark:text-violet-300 border-violet-500/35'
+                  : isDark
+                  ? 'bg-zinc-800/80 border-zinc-700 text-zinc-400 hover:text-zinc-200'
+                  : 'bg-white border-stone-200 text-stone-600 hover:bg-stone-100'
+              }`}
+            >
+              <ListFilter size={11} />
+              <span>{hideEmptyRows ? 'Filled Only' : 'Hide Blank'}</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* 2. FORMATTING & CUSTOMIZATION RIBBON (Wraps cleanly on small laptops so nothing clips!) */}
       <div
-        className={`px-2 sm:px-3 py-1.5 flex items-center gap-1 overflow-x-auto whitespace-nowrap scrollbar-none border-b shrink-0 text-xs select-none ${
+        className={`px-2 sm:px-3 py-1 flex items-center gap-0.5 overflow-x-auto md:overflow-visible md:flex-wrap scrollbar-none border-b shrink-0 text-xs select-none ${
           isDark ? 'bg-[#161a23] border-zinc-800 text-zinc-300' : 'bg-stone-100/80 border-stone-200 text-stone-700'
         }`}
       >
@@ -2154,192 +2743,319 @@ export function SpreadsheetView() {
           onClick={handleUndo}
           title="Undo (Ctrl+Z)"
           disabled={historyIdx <= 0 || currentTab.isLocked}
-          className="p-1.5 rounded hover:bg-stone-200 dark:hover:bg-zinc-700/60 disabled:opacity-30"
+          className="p-1 rounded hover:bg-stone-200 dark:hover:bg-zinc-700/60 disabled:opacity-30 shrink-0"
         >
-          <Undo2 size={14} />
+          <Undo2 size={13} />
         </button>
         <button
           onClick={handleRedo}
           title="Redo (Ctrl+Y)"
           disabled={historyIdx >= history.length - 1 || currentTab.isLocked}
-          className="p-1.5 rounded hover:bg-stone-200 dark:hover:bg-zinc-700/60 disabled:opacity-30"
+          className="p-1 rounded hover:bg-stone-200 dark:hover:bg-zinc-700/60 disabled:opacity-30 shrink-0"
         >
-          <Redo2 size={14} />
+          <Redo2 size={13} />
         </button>
 
-        <div className="h-4 w-px bg-stone-300 dark:bg-zinc-700 mx-1" />
+        <div className="h-4 w-px bg-stone-300 dark:bg-zinc-700 mx-1 shrink-0" />
+
+        {/* Font Size */}
+        <select
+          title="Font Size"
+          aria-label="Font size"
+          value={activeCellFormat.fontSize || currentTab.defaultFontSize || 12}
+          onChange={(e) => updateSelectedRangeFormat({ fontSize: Number(e.target.value) })}
+          className={`text-[11px] font-medium px-1 py-0.5 rounded border outline-hidden cursor-pointer shrink-0 ${
+            isDark ? 'bg-zinc-800 border-zinc-700 text-zinc-200' : 'bg-white border-stone-300 text-stone-700'
+          }`}
+        >
+          {[10, 11, 12, 13, 14, 16, 18].map((sz) => (
+            <option key={sz} value={sz}>
+              {sz}px
+            </option>
+          ))}
+        </select>
 
         <button
-          onClick={() => updateCell(selectedCell, { bold: !activeCellFormat.bold })}
+          onClick={() => updateSelectedRangeFormat({ bold: !activeCellFormat.bold })}
           title="Bold (Ctrl+B)"
-          className={`p-1.5 rounded ${activeCellFormat.bold ? 'bg-emerald-600/20 text-emerald-500' : 'hover:bg-stone-200 dark:hover:bg-zinc-700/60'}`}
+          className={`p-1 rounded shrink-0 ${activeCellFormat.bold ? 'bg-emerald-600/20 text-emerald-500' : 'hover:bg-stone-200 dark:hover:bg-zinc-700/60'}`}
         >
-          <Bold size={14} />
+          <Bold size={13} />
         </button>
         <button
-          onClick={() => updateCell(selectedCell, { italic: !activeCellFormat.italic })}
+          onClick={() => updateSelectedRangeFormat({ italic: !activeCellFormat.italic })}
           title="Italic (Ctrl+I)"
-          className={`p-1.5 rounded ${activeCellFormat.italic ? 'bg-emerald-600/20 text-emerald-500' : 'hover:bg-stone-200 dark:hover:bg-zinc-700/60'}`}
+          className={`p-1 rounded shrink-0 ${activeCellFormat.italic ? 'bg-emerald-600/20 text-emerald-500' : 'hover:bg-stone-200 dark:hover:bg-zinc-700/60'}`}
         >
-          <Italic size={14} />
+          <Italic size={13} />
         </button>
         <button
-          onClick={() => updateCell(selectedCell, { underline: !activeCellFormat.underline })}
+          onClick={() => updateSelectedRangeFormat({ underline: !activeCellFormat.underline })}
           title="Underline"
-          className={`p-1.5 rounded ${activeCellFormat.underline ? 'bg-emerald-600/20 text-emerald-500' : 'hover:bg-stone-200 dark:hover:bg-zinc-700/60'}`}
+          className={`p-1 rounded shrink-0 ${activeCellFormat.underline ? 'bg-emerald-600/20 text-emerald-500' : 'hover:bg-stone-200 dark:hover:bg-zinc-700/60'}`}
         >
-          <Underline size={14} />
+          <Underline size={13} />
         </button>
         <button
-          onClick={() => updateCell(selectedCell, { strike: !activeCellFormat.strike })}
+          onClick={() => updateSelectedRangeFormat({ strike: !activeCellFormat.strike })}
           title="Strikethrough"
-          className={`p-1.5 rounded ${activeCellFormat.strike ? 'bg-emerald-600/20 text-emerald-500' : 'hover:bg-stone-200 dark:hover:bg-zinc-700/60'}`}
+          className={`p-1 rounded shrink-0 ${activeCellFormat.strike ? 'bg-emerald-600/20 text-emerald-500' : 'hover:bg-stone-200 dark:hover:bg-zinc-700/60'}`}
         >
-          <Strikethrough size={14} />
+          <Strikethrough size={13} />
         </button>
 
-        <div className="h-4 w-px bg-stone-300 dark:bg-zinc-700 mx-1" />
+        <div className="h-4 w-px bg-stone-300 dark:bg-zinc-700 mx-1 shrink-0" />
 
+        {/* Text Wrap Toggle */}
         <button
-          onClick={() => updateCell(selectedCell, { align: 'left' })}
+          onClick={handleToggleSelectionWrap}
+          title="Text Wrap (wrap long lines inside selected cells)"
+          className={`px-1.5 py-1 rounded flex items-center gap-1 text-[11px] font-medium shrink-0 ${
+            activeCellIsWrapped
+              ? 'bg-emerald-600/20 text-emerald-600 dark:text-emerald-400'
+              : 'hover:bg-stone-200 dark:hover:bg-zinc-700/60'
+          }`}
+        >
+          <WrapText size={13} />
+          <span className="hidden lg:inline">Wrap</span>
+        </button>
+
+        {/* Horizontal Align */}
+        <button
+          onClick={() => updateSelectedRangeFormat({ align: 'left' })}
           title="Align Left"
-          className={`p-1.5 rounded ${!activeCellFormat.align || activeCellFormat.align === 'left' ? 'bg-emerald-600/20 text-emerald-500' : 'hover:bg-stone-200 dark:hover:bg-zinc-700/60'}`}
+          className={`p-1 rounded shrink-0 ${!activeCellFormat.align || activeCellFormat.align === 'left' ? 'bg-emerald-600/20 text-emerald-500' : 'hover:bg-stone-200 dark:hover:bg-zinc-700/60'}`}
         >
-          <AlignLeft size={14} />
+          <AlignLeft size={13} />
         </button>
         <button
-          onClick={() => updateCell(selectedCell, { align: 'center' })}
+          onClick={() => updateSelectedRangeFormat({ align: 'center' })}
           title="Align Center"
-          className={`p-1.5 rounded ${activeCellFormat.align === 'center' ? 'bg-emerald-600/20 text-emerald-500' : 'hover:bg-stone-200 dark:hover:bg-zinc-700/60'}`}
+          className={`p-1 rounded shrink-0 ${activeCellFormat.align === 'center' ? 'bg-emerald-600/20 text-emerald-500' : 'hover:bg-stone-200 dark:hover:bg-zinc-700/60'}`}
         >
-          <AlignCenter size={14} />
+          <AlignCenter size={13} />
         </button>
         <button
-          onClick={() => updateCell(selectedCell, { align: 'right' })}
+          onClick={() => updateSelectedRangeFormat({ align: 'right' })}
           title="Align Right"
-          className={`p-1.5 rounded ${activeCellFormat.align === 'right' ? 'bg-emerald-600/20 text-emerald-500' : 'hover:bg-stone-200 dark:hover:bg-zinc-700/60'}`}
+          className={`p-1 rounded shrink-0 ${activeCellFormat.align === 'right' ? 'bg-emerald-600/20 text-emerald-500' : 'hover:bg-stone-200 dark:hover:bg-zinc-700/60'}`}
         >
-          <AlignRight size={14} />
+          <AlignRight size={13} />
         </button>
 
-        <div className="h-4 w-px bg-stone-300 dark:bg-zinc-700 mx-1" />
-
+        {/* Vertical Align Cycle */}
         <button
-          onClick={() => updateCell(selectedCell, { format: activeCellFormat.format === 'currency' ? 'text' : 'currency' })}
+          onClick={() => {
+            const order: Array<'top' | 'middle' | 'bottom'> = ['top', 'middle', 'bottom'];
+            const cur = activeCellFormat.vAlign || 'middle';
+            const next = order[(order.indexOf(cur) + 1) % order.length];
+            updateSelectedRangeFormat({ vAlign: next });
+          }}
+          title={`Vertical Align (${activeCellFormat.vAlign || 'middle'}) — click to cycle`}
+          className="p-1 rounded hover:bg-stone-200 dark:hover:bg-zinc-700/60 shrink-0"
+        >
+          {activeCellFormat.vAlign === 'top' ? (
+            <AlignVerticalJustifyStart size={13} />
+          ) : activeCellFormat.vAlign === 'bottom' ? (
+            <AlignVerticalJustifyEnd size={13} />
+          ) : (
+            <AlignVerticalJustifyCenter size={13} />
+          )}
+        </button>
+
+        <div className="h-4 w-px bg-stone-300 dark:bg-zinc-700 mx-1 shrink-0" />
+
+        {/* Number Formats */}
+        <button
+          onClick={() => updateSelectedRangeFormat({ format: activeCellFormat.format === 'currency' ? 'text' : 'currency' })}
           title="Currency ($)"
-          className={`p-1.5 rounded ${activeCellFormat.format === 'currency' ? 'bg-emerald-600/20 text-emerald-500' : 'hover:bg-stone-200 dark:hover:bg-zinc-700/60'}`}
+          className={`p-1 rounded shrink-0 ${activeCellFormat.format === 'currency' ? 'bg-emerald-600/20 text-emerald-500' : 'hover:bg-stone-200 dark:hover:bg-zinc-700/60'}`}
         >
-          <DollarSign size={14} />
+          <DollarSign size={13} />
         </button>
         <button
-          onClick={() => updateCell(selectedCell, { format: activeCellFormat.format === 'percent' ? 'text' : 'percent' })}
-          title="Percent (%)"
-          className={`p-1.5 rounded ${activeCellFormat.format === 'percent' ? 'bg-emerald-600/20 text-emerald-500' : 'hover:bg-stone-200 dark:hover:bg-zinc-700/60'}`}
+          onClick={() => updateSelectedRangeFormat({ format: activeCellFormat.format === 'inr' ? 'text' : 'inr' })}
+          title="Currency (₹)"
+          className={`px-1.5 py-0.5 rounded text-[11px] font-bold shrink-0 ${activeCellFormat.format === 'inr' ? 'bg-emerald-600/20 text-emerald-500' : 'hover:bg-stone-200 dark:hover:bg-zinc-700/60'}`}
         >
-          <Percent size={14} />
+          ₹
+        </button>
+        <button
+          onClick={() => updateSelectedRangeFormat({ format: activeCellFormat.format === 'percent' ? 'text' : 'percent' })}
+          title="Percent (%)"
+          className={`p-1 rounded shrink-0 ${activeCellFormat.format === 'percent' ? 'bg-emerald-600/20 text-emerald-500' : 'hover:bg-stone-200 dark:hover:bg-zinc-700/60'}`}
+        >
+          <Percent size={13} />
         </button>
 
-        {/* Fill Color & Text Color */}
+        {/* Fill Color, Text Color, Borders, Clear Format */}
         <button
           onClick={(e) => toggleColorPicker('bg', e)}
           title="Cell fill color"
-          className="flex items-center gap-1 p-1.5 rounded hover:bg-stone-200 dark:hover:bg-zinc-700/60"
+          className="flex items-center gap-0.5 p-1 rounded hover:bg-stone-200 dark:hover:bg-zinc-700/60 shrink-0"
         >
-          <div className="w-3.5 h-3.5 rounded-sm border border-zinc-400" style={{ backgroundColor: activeCellFormat.bg || 'transparent' }} />
-          <Palette size={12} />
+          <div className="w-3 h-3 rounded-xs border border-zinc-400" style={{ backgroundColor: activeCellFormat.bg || 'transparent' }} />
+          <Palette size={11} />
         </button>
         <button
           onClick={(e) => toggleColorPicker('text', e)}
           title="Text color"
-          className="p-1.5 rounded hover:bg-stone-200 dark:hover:bg-zinc-700/60"
+          className="p-1 rounded hover:bg-stone-200 dark:hover:bg-zinc-700/60 shrink-0"
         >
-          <span className="text-xs font-bold underline" style={{ color: activeCellFormat.color || 'currentColor' }}>A</span>
+          <span className="text-[11px] font-bold underline" style={{ color: activeCellFormat.color || 'currentColor' }}>A</span>
+        </button>
+        <button
+          onClick={() => {
+            const order: Array<'none' | 'all' | 'bottom' | 'top-bottom'> = ['none', 'all', 'bottom', 'top-bottom'];
+            const cur = activeCellFormat.border || 'none';
+            const next = order[(order.indexOf(cur) + 1) % order.length];
+            updateSelectedRangeFormat({ border: next });
+            toast.info(`Cell border: ${next}`, { duration: 1000 });
+          }}
+          title={`Borders (${activeCellFormat.border || 'none'}) — click to cycle`}
+          className={`p-1 rounded shrink-0 ${activeCellFormat.border && activeCellFormat.border !== 'none' ? 'bg-emerald-600/20 text-emerald-500' : 'hover:bg-stone-200 dark:hover:bg-zinc-700/60'}`}
+        >
+          <Grid3x3 size={13} />
+        </button>
+        <button
+          onClick={() =>
+            updateSelectedRangeFormat({
+              bold: false,
+              italic: false,
+              underline: false,
+              strike: false,
+              color: undefined,
+              bg: undefined,
+              border: 'none',
+              wrap: undefined,
+              fontSize: undefined,
+              format: 'text',
+            })
+          }
+          title="Clear Formatting on Selection"
+          className="p-1 rounded hover:bg-stone-200 dark:hover:bg-zinc-700/60 shrink-0"
+        >
+          <Eraser size={13} />
         </button>
 
-        <div className="h-4 w-px bg-stone-300 dark:bg-zinc-700 mx-1" />
+        <div className="h-4 w-px bg-stone-300 dark:bg-zinc-700 mx-1 shrink-0" />
 
-        {/* Row & Column Controls */}
+        {/* Fill Down & Row/Col Controls */}
+        <button
+          onClick={handleFillDown}
+          title="Fill Down (Ctrl+D) — copies/extends top row or above cell down"
+          className="px-1.5 py-0.5 rounded hover:bg-stone-200 dark:hover:bg-zinc-700/60 flex items-center gap-1 text-[11px] font-medium shrink-0"
+        >
+          <ArrowDownToLine size={12} className="text-emerald-500" />
+          <span className="hidden xl:inline">Fill Down</span>
+        </button>
+
         <button
           onClick={() => handleInsertRow(true)}
           title="Insert Row Above"
-          className="px-2 py-1 rounded hover:bg-stone-200 dark:hover:bg-zinc-700/60 flex items-center gap-1 text-[11px] font-medium"
+          className="px-1.5 py-0.5 rounded hover:bg-stone-200 dark:hover:bg-zinc-700/60 flex items-center gap-1 text-[11px] font-medium shrink-0"
         >
-          <Rows size={13} />
-          <span>+ Row</span>
+          <Rows size={12} />
+          <span>+Row</span>
         </button>
         <button
           onClick={() => handleDuplicateRow()}
           title="Duplicate Selected Row"
-          className="px-2 py-1 rounded hover:bg-stone-200 dark:hover:bg-zinc-700/60 flex items-center gap-1 text-[11px] font-medium"
+          className="px-1.5 py-0.5 rounded hover:bg-stone-200 dark:hover:bg-zinc-700/60 flex items-center gap-1 text-[11px] font-medium shrink-0"
         >
-          <CopyPlus size={13} />
-          <span>Dup Row</span>
+          <CopyPlus size={12} />
+          <span className="hidden sm:inline">Dup Row</span>
         </button>
         <button
           onClick={() => handleDeleteRow()}
           title="Delete Selected Row"
-          className="px-2 py-1 rounded hover:bg-rose-500/15 text-rose-500 flex items-center gap-1 text-[11px] font-medium"
+          className="px-1.5 py-0.5 rounded hover:bg-rose-500/15 text-rose-500 flex items-center gap-1 text-[11px] font-medium shrink-0"
         >
-          <Trash2 size={13} />
-          <span>Del Row</span>
+          <Trash2 size={12} />
+          <span className="hidden sm:inline">Del Row</span>
         </button>
 
-        <div className="h-4 w-px bg-stone-300 dark:bg-zinc-700 mx-1" />
+        <div className="h-4 w-px bg-stone-300 dark:bg-zinc-700 mx-0.5 shrink-0" />
 
         <button
           onClick={() => handleInsertColumn(parseCellCoord(selectedCell).col, true)}
           title="Insert Column Right"
-          className="px-2 py-1 rounded hover:bg-stone-200 dark:hover:bg-zinc-700/60 flex items-center gap-1 text-[11px] font-medium"
+          className="px-1.5 py-0.5 rounded hover:bg-stone-200 dark:hover:bg-zinc-700/60 flex items-center gap-1 text-[11px] font-medium shrink-0"
         >
-          <Columns size={13} />
-          <span>+ Col</span>
+          <Columns size={12} />
+          <span>+Col</span>
         </button>
         <button
           onClick={() => handleDeleteColumn(parseCellCoord(selectedCell).col)}
           title="Delete Selected Column"
-          className="px-2 py-1 rounded hover:bg-rose-500/15 text-rose-500 flex items-center gap-1 text-[11px] font-medium"
+          className="px-1.5 py-0.5 rounded hover:bg-rose-500/15 text-rose-500 flex items-center gap-1 text-[11px] font-medium shrink-0"
         >
-          <Trash2 size={13} />
-          <span>Del Col</span>
+          <Trash2 size={12} />
+          <span className="hidden sm:inline">Del Col</span>
         </button>
 
         <button
-          onClick={() => {
-            const nextFrozen = currentTab.frozenHeader === false;
-            const newTabs = workbook.tabs.map((t) => (t.id === currentTab.id ? { ...t, frozenHeader: nextFrozen } : t));
-            pushState({ ...workbook, tabs: newTabs });
-          }}
+          onClick={() => updateTabSettings({ frozenHeader: currentTab.frozenHeader === false })}
           title="Freeze / Unfreeze Header Row"
-          className={`px-2 py-1 rounded flex items-center gap-1 text-[11px] font-medium ${
+          className={`px-1.5 py-0.5 rounded flex items-center gap-1 text-[11px] font-medium shrink-0 ${
             currentTab.frozenHeader !== false ? 'bg-sky-500/15 text-sky-500' : 'hover:bg-stone-200 dark:hover:bg-zinc-700/60'
           }`}
         >
           <Snowflake size={12} />
-          <span>Freeze Header</span>
+          <span className="hidden lg:inline">Freeze</span>
         </button>
 
         <div className="grow" />
 
-        <div className="text-[11px] text-zinc-400 hidden 2xl:flex items-center gap-1 pr-2">
-          <HelpCircle size={12} />
-          <span>Right-click any cell for quick actions</span>
+        <div className="text-[10.5px] text-zinc-400 hidden 2xl:flex items-center gap-1 pr-2">
+          <HelpCircle size={11} />
+          <span>Drag corner dot to auto-fill • Right-click cell or tab</span>
         </div>
       </div>
 
       {/* 3. FORMULA BAR (`fx`) */}
       <div
-        className={`px-3 py-1.5 flex items-center gap-2 border-b shrink-0 text-xs font-mono ${
+        className={`px-2.5 sm:px-3 py-1 flex items-center gap-2 border-b shrink-0 text-xs font-mono ${
           isDark ? 'bg-[#11141c] border-zinc-800' : 'bg-white border-stone-200'
         }`}
       >
         <div
-          className={`flex items-center justify-center font-semibold text-center w-14 py-1 rounded border text-xs shrink-0 ${
+          title="Active cell or selected range"
+          className={`flex items-center justify-center font-semibold text-center min-w-[54px] px-1.5 py-0.5 rounded border text-[11px] shrink-0 ${
             isDark ? 'bg-zinc-800 border-zinc-700 text-emerald-400' : 'bg-stone-50 border-stone-300 text-emerald-700'
           }`}
         >
-          {selectedCell}
+          {selectionLabel}
         </div>
-        <span className="text-zinc-400 font-serif font-bold text-sm italic select-none shrink-0">fx</span>
+
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            if (showFxMenu) {
+              setShowFxMenu(false);
+              setFxMenuAnchor(null);
+            } else {
+              const rect = e.currentTarget.getBoundingClientRect();
+              const menuW = 300;
+              setFxMenuAnchor({
+                top: rect.bottom + 6,
+                left: Math.max(8, Math.min(rect.left, window.innerWidth - menuW - 8)),
+              });
+              setShowFxMenu(true);
+            }
+          }}
+          title="Insert Formula (=SUM, =COUNTIF, =AVERAGE, =IF, =DAYNAME...)"
+          className={`px-1.5 py-0.5 rounded border font-serif font-bold text-xs italic select-none shrink-0 flex items-center gap-0.5 cursor-pointer transition-colors ${
+            isDark
+              ? 'border-zinc-700 bg-zinc-800/80 text-emerald-400 hover:bg-zinc-700'
+              : 'border-stone-300 bg-stone-50 text-emerald-700 hover:bg-stone-100'
+          }`}
+        >
+          <span>fx</span>
+          <ChevronDown size={10} className="not-italic opacity-70" />
+        </button>
+
         <input
           ref={formulaInputRef}
           type="text"
@@ -2347,26 +3063,65 @@ export function SpreadsheetView() {
           disabled={currentTab.isLocked}
           onChange={(e) => {
             if (currentTab.isLocked) return;
+            setEditSource('formula');
+            setIsEditing(true);
             setFormulaValue(e.target.value);
             setEditValue(e.target.value);
-            updateCell(selectedCell, { v: e.target.value });
+          }}
+          onFocus={() => {
+            if (!currentTab.isLocked) {
+              setEditSource('formula');
+              setIsEditing(true);
+            }
+          }}
+          onBlur={() => {
+            if (isEditing && editSource === 'formula') {
+              commitEdit(formulaValue);
+            }
           }}
           onKeyDown={(e) => {
             if (e.key === 'Enter') {
+              e.preventDefault();
+              commitEdit(formulaValue);
               e.currentTarget.blur();
+            } else if (e.key === 'Escape') {
+              e.preventDefault();
+              const orig = currentTab.data[selectedCell]?.v !== undefined ? String(currentTab.data[selectedCell]?.v) : '';
+              setFormulaValue(orig);
+              setEditValue(orig);
               setIsEditing(false);
+              setEditSource(null);
+              e.currentTarget.blur();
             }
           }}
-          onFocus={() => {
-            if (!currentTab.isLocked) setIsEditing(true);
-          }}
-          placeholder={currentTab.isLocked ? 'Sheet is locked (read-only)' : 'Enter text, URL, or formula (=SUM(A1:A5))'}
-          className="grow min-w-0 bg-transparent outline-hidden px-2 py-1 font-sans text-xs placeholder:text-zinc-500"
+          placeholder={
+            currentTab.isLocked
+              ? 'Sheet is locked (read-only)'
+              : 'Enter value or formula (=SUM(A2:A10), =COUNTIF(K2:K30,"Posted"), =IF(...))'
+          }
+          className="grow min-w-0 bg-transparent outline-hidden px-1.5 py-0.5 font-sans text-xs placeholder:text-zinc-500"
         />
+
+        {formulaLivePreview !== null && (
+          <span
+            title="Live formula result"
+            className={`px-2 py-0.5 rounded text-[11px] font-sans font-semibold shrink-0 max-w-[140px] truncate ${
+              formulaLivePreview.startsWith('#')
+                ? 'bg-rose-500/15 text-rose-500'
+                : 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+            }`}
+          >
+            = {formulaLivePreview}
+          </span>
+        )}
+
         {isEditing && (
           <button
             type="button"
-            onClick={() => commitEdit(editValue)}
+            onMouseDown={(e) => {
+              e.preventDefault();
+              commitEdit(editSource === 'formula' ? formulaValue : editValue);
+            }}
             className="flex items-center justify-center h-6 w-6 rounded bg-emerald-600 hover:bg-emerald-500 text-white shrink-0"
           >
             <Check size={12} />
@@ -2385,10 +3140,15 @@ export function SpreadsheetView() {
         ) : (
           <table className="border-collapse table-fixed w-max text-xs">
             <thead>
-              <tr className={`sticky top-0 z-20 ${isDark ? 'bg-[#171b24]' : 'bg-stone-100'}`}>
+              <tr className={`sticky top-0 z-30 ${isDark ? 'bg-[#171b24]' : 'bg-stone-100'}`}>
                 <th
-                  style={{ width: 46, minWidth: 46, maxWidth: 46 }}
-                  className={`sticky top-0 left-0 z-30 h-8 sm:h-7 border text-center font-normal ${
+                  style={{ width: 44, minWidth: 44, maxWidth: 44 }}
+                  onClick={() => {
+                    setSelectionAnchor('A1');
+                    setSelectionFocus(`${colLetter(currentTab.colCount - 1)}${currentTab.rowCount}`);
+                  }}
+                  title="Select all cells"
+                  className={`sticky top-0 left-0 z-40 h-7 border text-center font-normal cursor-pointer ${
                     isDark ? 'border-zinc-800 bg-[#151821] text-zinc-500' : 'border-stone-300 bg-stone-200 text-stone-500'
                   }`}
                 >
@@ -2398,15 +3158,31 @@ export function SpreadsheetView() {
                 {Array.from({ length: currentTab.colCount }).map((_, cIdx) => {
                   const col = colLetter(cIdx);
                   const width = currentTab.colWidths[col] || 130;
-                  const isColSelected = parseCellCoord(selectedCell).col === col;
+                  const isColSelected = cIdx >= selectionRange.startCol && cIdx <= selectionRange.endCol;
                   const hasDropdown = Boolean(currentTab.colDropdowns?.[col]?.options?.length);
+                  const isColWrapped = Boolean(currentTab.colWrap?.[col]);
+                  const isFrozenCol = cIdx === 0 && currentTab.frozenFirstCol;
 
                   return (
                     <th
                       key={col}
-                      style={{ width, minWidth: width, maxWidth: width }}
-                      onClick={() => setSelectedCell(`${col}1`)}
-                      className={`group relative h-8 sm:h-7 px-1.5 border text-center font-semibold text-xs tracking-wider ${
+                      style={{
+                        width,
+                        minWidth: width,
+                        maxWidth: width,
+                        ...(isFrozenCol ? { left: 44 } : {}),
+                      }}
+                      onClick={(e) => {
+                        if (e.shiftKey) {
+                          setSelectionFocus(`${col}${currentTab.rowCount}`);
+                        } else {
+                          setSelectionAnchor(`${col}1`);
+                          setSelectionFocus(`${col}${currentTab.rowCount}`);
+                        }
+                      }}
+                      className={`group relative h-7 px-1.5 border text-center font-semibold text-[11px] tracking-wider ${
+                        isFrozenCol ? 'sticky z-35' : ''
+                      } ${
                         isDark
                           ? `border-zinc-800 ${isColSelected ? 'bg-emerald-950/50 text-emerald-400' : 'bg-[#151821] text-zinc-400'}`
                           : `border-stone-300 ${isColSelected ? 'bg-emerald-100 text-emerald-800' : 'bg-stone-200 text-stone-600'}`
@@ -2420,15 +3196,22 @@ export function SpreadsheetView() {
                             className="inline-block w-1.5 h-1.5 rounded-full bg-violet-500"
                           />
                         )}
+                        {isColWrapped && (
+                          <span
+                            title="Text wrap enabled on this column"
+                            className="inline-block w-1.5 h-1.5 rounded-full bg-emerald-500"
+                          />
+                        )}
                         <button
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
                             const rect = e.currentTarget.getBoundingClientRect();
+                            const menuH = 290;
                             setColMenu({
                               col,
-                              top: rect.bottom + 4,
-                              left: Math.max(8, Math.min(rect.left, window.innerWidth - 200)),
+                              top: Math.min(rect.bottom + 4, window.innerHeight - menuH - 8),
+                              left: Math.max(8, Math.min(rect.left, window.innerWidth - 220)),
                             });
                           }}
                           className="opacity-50 group-hover:opacity-100 p-0.5 rounded hover:bg-black/10 dark:hover:bg-white/10"
@@ -2440,6 +3223,11 @@ export function SpreadsheetView() {
                       <div
                         onMouseDown={(e) => handleResizeStart(e, col)}
                         onTouchStart={(e) => handleResizeStart(e, col)}
+                        onDoubleClick={(e) => {
+                          e.stopPropagation();
+                          handleAutoFitColumn(col);
+                        }}
+                        title="Drag to resize • Double-click to auto-fit"
                         className="absolute right-0 top-0 bottom-0 w-2.5 sm:w-1.5 cursor-col-resize hover:bg-emerald-500 active:bg-emerald-500 z-10 touch-none"
                       />
                     </th>
@@ -2450,25 +3238,46 @@ export function SpreadsheetView() {
 
             <tbody>
               {visibleRows.map((row) => {
-                const isRowSelected = parseCellCoord(selectedCell).row === row;
+                const isRowSelected = row >= selectionRange.startRow && row <= selectionRange.endRow;
                 const isFrozenHeaderRow = row === 1 && currentTab.frozenHeader !== false;
+                const customRowH = currentTab.rowHeights?.[String(row)];
 
                 return (
                   <tr
                     key={row}
-                    className={isFrozenHeaderRow ? 'sticky top-8 sm:top-7 z-15 shadow-xs' : ''}
+                    style={customRowH ? { height: `${customRowH}px` } : undefined}
+                    className={isFrozenHeaderRow ? 'sticky top-7 z-20 shadow-xs' : ''}
                   >
-                    {/* Row Number */}
+                    {/* Row Number with Row Height Resizer */}
                     <td
-                      style={{ width: 46, minWidth: 46, maxWidth: 46 }}
-                      onClick={() => setSelectedCell(`A${row}`)}
-                      className={`sticky left-0 ${isFrozenHeaderRow ? 'z-30' : 'z-20'} h-8 sm:h-7 border text-center font-mono text-xs cursor-pointer transition-colors ${
+                      style={{ width: 44, minWidth: 44, maxWidth: 44 }}
+                      onClick={(e) => {
+                        if (e.shiftKey) {
+                          setSelectionFocus(`${colLetter(currentTab.colCount - 1)}${row}`);
+                        } else {
+                          setSelectionAnchor(`A${row}`);
+                          setSelectionFocus(`${colLetter(currentTab.colCount - 1)}${row}`);
+                        }
+                      }}
+                      className={`relative sticky left-0 ${isFrozenHeaderRow ? 'z-30' : 'z-20'} ${defaultRowMinHeightClass} border text-center font-mono text-[11px] cursor-pointer transition-colors ${
                         isDark
                           ? `border-zinc-800 ${isRowSelected ? 'bg-[#10261e] text-emerald-300 font-bold' : 'bg-[#151821] text-zinc-400'}`
                           : `border-stone-300 ${isRowSelected ? 'bg-emerald-100 text-emerald-800 font-bold' : 'bg-stone-100 text-stone-600'}`
                       }`}
                     >
                       {row}
+                      <div
+                        onMouseDown={(e) => handleRowResizeStart(e, row)}
+                        onTouchStart={(e) => handleRowResizeStart(e, row)}
+                        onDoubleClick={(e) => {
+                          e.stopPropagation();
+                          const nextHeights = { ...(currentTab.rowHeights || {}) };
+                          delete nextHeights[String(row)];
+                          updateTabSettings({ rowHeights: nextHeights });
+                        }}
+                        title="Drag to resize row height • Double-click to reset"
+                        className="absolute left-0 right-0 bottom-0 h-1.5 cursor-row-resize hover:bg-emerald-500 active:bg-emerald-500 z-10 touch-none"
+                      />
                     </td>
 
                     {/* Cells */}
@@ -2476,9 +3285,30 @@ export function SpreadsheetView() {
                       const col = colLetter(cIdx);
                       const cellKey = `${col}${row}`;
                       const cell = currentTab.data[cellKey];
-                      const isSelected = selectedCell === cellKey;
+                      const isPrimary = selectedCell === cellKey;
+                      const isInSelection =
+                        cIdx >= selectionRange.startCol &&
+                        cIdx <= selectionRange.endCol &&
+                        row >= selectionRange.startRow &&
+                        row <= selectionRange.endRow;
+                      const isSelectionBottomRight =
+                        cIdx === selectionRange.endCol && row === selectionRange.endRow;
+                      const isInFillPreview =
+                        fillDrag &&
+                        cIdx >= fillDrag.targetRange.startCol &&
+                        cIdx <= fillDrag.targetRange.endCol &&
+                        row >= fillDrag.targetRange.startRow &&
+                        row <= fillDrag.targetRange.endRow &&
+                        !isInSelection;
+
                       const displayVal = getCellDisplay(cell);
-                      const isMatch = Boolean(searchQuery && displayVal.toLowerCase().includes(searchQuery.toLowerCase()));
+                      const isFormulaErr =
+                        typeof cell?.v === 'string' &&
+                        cell.v.startsWith('=') &&
+                        displayVal.startsWith('#');
+                      const isMatch = Boolean(
+                        searchQuery && displayVal.toLowerCase().includes(searchQuery.toLowerCase())
+                      );
                       const colDropdown = currentTab.colDropdowns?.[col];
                       const showDropdownAffordance = row >= 2 && Boolean(colDropdown?.options?.length);
                       const badgeColor =
@@ -2486,36 +3316,111 @@ export function SpreadsheetView() {
                           ? inferBadgeColor(displayVal, colDropdown)
                           : null;
                       const isUrl = /^https?:\/\/\S+$/i.test(displayVal.trim());
+                      const wrapped = isCellWrapped(col, cell);
+                      const isFrozenCol = cIdx === 0 && currentTab.frozenFirstCol;
+                      const showGrid = currentTab.showGridlines !== false;
 
                       return (
                         <td
                           key={cellKey}
+                          data-cell-coord={cellKey}
                           onContextMenu={(e) => {
                             e.preventDefault();
-                            setSelectedCell(cellKey);
+                            if (!isInSelection) setSelectedCell(cellKey);
                             setContextMenu({
                               cellKey,
                               col,
                               row,
-                              top: Math.min(e.clientY, window.innerHeight - 280),
-                              left: Math.min(e.clientX, window.innerWidth - 210),
+                              top: Math.min(e.clientY, window.innerHeight - 340),
+                              left: Math.min(e.clientX, window.innerWidth - 220),
                             });
+                          }}
+                          onMouseDown={(e) => {
+                            if (e.button !== 0) return;
+                            // If user is typing a formula (=...), clicking cells inserts references instead of leaving edit mode!
+                            if (isEditing && isFormulaMode) {
+                              e.preventDefault();
+                              formulaInsertRangeRef.current = { anchor: cellKey, active: true };
+                              insertRefIntoActiveFormula(cellKey, false);
+                              return;
+                            }
+                            if (isEditing && selectedCell === cellKey) {
+                              return;
+                            }
+                            if (isEditing) {
+                              commitEdit(editSource === 'formula' ? formulaValue : editValue);
+                            }
+                            setContextMenu(null);
+                            setColMenu(null);
+                            setLastAutoFill(null);
+                            if (e.shiftKey) {
+                              setSelectionFocus(cellKey);
+                            } else {
+                              setSelectionAnchor(cellKey);
+                              setSelectionFocus(cellKey);
+                              setIsSelectingRange(true);
+                            }
+                          }}
+                          onMouseEnter={() => {
+                            if (formulaInsertRangeRef.current.active && isEditing && isFormulaMode) {
+                              const r = normalizeRange(formulaInsertRangeRef.current.anchor, cellKey);
+                              insertRefIntoActiveFormula(formatRangeRef(r), true);
+                              return;
+                            }
+                            if (fillDrag) {
+                              const sr = fillDrag.sourceRange;
+                              const dRowDown = row - sr.endRow;
+                              const dRowUp = sr.startRow - row;
+                              const dColRight = cIdx - sr.endCol;
+                              const dColLeft = sr.startCol - cIdx;
+                              const maxVertical = Math.max(dRowDown, dRowUp, 0);
+                              const maxHorizontal = Math.max(dColRight, dColLeft, 0);
+
+                              if (maxVertical >= maxHorizontal && maxVertical > 0) {
+                                if (dRowDown >= dRowUp) {
+                                  setFillDrag({
+                                    ...fillDrag,
+                                    direction: 'down',
+                                    targetRange: { ...sr, endRow: Math.max(sr.endRow, row) },
+                                  });
+                                } else {
+                                  setFillDrag({
+                                    ...fillDrag,
+                                    direction: 'up',
+                                    targetRange: { ...sr, startRow: Math.min(sr.startRow, row) },
+                                  });
+                                }
+                              } else if (maxHorizontal > 0) {
+                                if (dColRight >= dColLeft) {
+                                  setFillDrag({
+                                    ...fillDrag,
+                                    direction: 'right',
+                                    targetRange: { ...sr, endCol: Math.max(sr.endCol, cIdx) },
+                                  });
+                                } else {
+                                  setFillDrag({
+                                    ...fillDrag,
+                                    direction: 'left',
+                                    targetRange: { ...sr, startCol: Math.min(sr.startCol, cIdx) },
+                                  });
+                                }
+                              } else {
+                                setFillDrag({
+                                  ...fillDrag,
+                                  targetRange: sr,
+                                });
+                              }
+                              return;
+                            }
+                            if (isSelectingRange) {
+                              setSelectionFocus(cellKey);
+                            }
                           }}
                           onClick={(e) => {
                             e.stopPropagation();
-                            setContextMenu(null);
-                            setColMenu(null);
-                            if (selectedCell !== cellKey) {
-                              if (isEditing) commitEdit(editValue);
-                              setSelectedCell(cellKey);
-                              setCellPicker(null);
-                            } else if (!isEditing) {
-                              if (showDropdownAffordance) {
-                                openCellPicker(cellKey, col, e.currentTarget);
-                              } else if (!currentTab.isLocked) {
-                                setIsEditing(true);
-                                setTimeout(() => cellInputRef.current?.focus({ preventScroll: true }), 10);
-                              }
+                            if (isEditing && isFormulaMode) return;
+                            if (isPrimary && !isEditing && showDropdownAffordance && selectionRange.startRow === selectionRange.endRow && selectionRange.startCol === selectionRange.endCol) {
+                              openCellPicker(cellKey, col, e.currentTarget);
                             }
                           }}
                           onDoubleClick={(e) => {
@@ -2526,42 +3431,77 @@ export function SpreadsheetView() {
                               toast.error('Sheet is locked');
                               return;
                             }
+                            setEditSource('cell');
                             setIsEditing(true);
                             setTimeout(() => cellInputRef.current?.focus({ preventScroll: true }), 10);
                           }}
-                          style={resolveCellStyles(cell, isMatch, row === 1)}
-                          className={`group/cell relative h-8 sm:h-7 px-2 border truncate whitespace-nowrap overflow-hidden text-xs transition-colors ${
-                            isDark ? 'border-zinc-800/80' : 'border-stone-200'
+                          style={{
+                            ...resolveCellStyles(cell, isMatch, row === 1, row),
+                            ...(isFrozenCol ? { left: 44 } : {}),
+                            ...(isFormulaErr ? { color: '#f43f5e' } : {}),
+                          }}
+                          className={`group/cell relative ${defaultRowMinHeightClass} px-2 ${
+                            showGrid ? 'border' : 'border border-transparent'
                           } ${
-                            isSelected
-                              ? 'ring-2 ring-emerald-500 ring-inset z-[5]'
+                            wrapped
+                              ? 'whitespace-pre-wrap break-words leading-snug py-1'
+                              : 'truncate whitespace-nowrap overflow-hidden'
+                          } text-xs transition-colors ${
+                            isFrozenCol ? 'sticky z-10' : ''
+                          } ${
+                            isDark ? (showGrid ? 'border-zinc-800/80' : '') : showGrid ? 'border-stone-200' : ''
+                          } ${
+                            isPrimary
+                              ? 'ring-2 ring-emerald-500 ring-inset z-[15]'
+                              : isInSelection
+                              ? isDark
+                                ? 'bg-emerald-500/15 ring-1 ring-emerald-500/40 ring-inset'
+                                : 'bg-emerald-500/10 ring-1 ring-emerald-500/40 ring-inset'
+                              : isInFillPreview
+                              ? 'bg-indigo-500/15 ring-1 ring-dashed ring-indigo-500 ring-inset'
                               : isDark
                               ? 'hover:bg-zinc-800/40'
                               : 'hover:bg-stone-100/70'
                           }`}
                         >
-                          {isSelected && isEditing ? (
-                            <input
-                              ref={cellInputRef}
-                              type="text"
-                              value={editValue}
-                              autoFocus
-                              onChange={(e) => {
-                                setEditValue(e.target.value);
-                                setFormulaValue(e.target.value);
-                              }}
-                              onBlur={() => commitEdit(editValue)}
-                              className="absolute inset-0 w-full h-full px-2 bg-white dark:bg-zinc-900 text-foreground outline-hidden border border-emerald-500 text-xs font-sans z-20"
-                            />
+                          {isPrimary && isEditing && editSource === 'cell' ? (
+                            wrapped || editValue.includes('\n') ? (
+                              <textarea
+                                ref={cellInputRef as React.RefObject<HTMLTextAreaElement>}
+                                value={editValue}
+                                autoFocus
+                                rows={Math.min(6, Math.max(2, editValue.split('\n').length + 1))}
+                                onChange={(e) => {
+                                  setEditValue(e.target.value);
+                                  setFormulaValue(e.target.value);
+                                }}
+                                onBlur={() => commitEdit(editValue)}
+                                className="w-full min-h-[48px] px-1.5 py-1 bg-white dark:bg-zinc-900 text-foreground outline-hidden border border-emerald-500 text-xs font-sans z-30 resize-y rounded-xs"
+                              />
+                            ) : (
+                              <input
+                                ref={cellInputRef as React.RefObject<HTMLInputElement>}
+                                type="text"
+                                value={editValue}
+                                autoFocus
+                                onChange={(e) => {
+                                  setEditValue(e.target.value);
+                                  setFormulaValue(e.target.value);
+                                }}
+                                onBlur={() => commitEdit(editValue)}
+                                className="absolute inset-0 w-full h-full px-2 bg-white dark:bg-zinc-900 text-foreground outline-hidden border border-emerald-500 text-xs font-sans z-30"
+                              />
+                            )
                           ) : isUrl ? (
                             <div className="flex items-center justify-between gap-1.5 min-w-0">
-                              <span className="truncate text-sky-600 dark:text-sky-400 underline decoration-sky-500/40">
+                              <span className={`${wrapped ? 'break-all' : 'truncate'} text-sky-600 dark:text-sky-400 underline decoration-sky-500/40`}>
                                 {displayVal.replace(/^https?:\/\/(www\.)?/, '')}
                               </span>
                               <a
                                 href={displayVal}
                                 target="_blank"
                                 rel="noreferrer"
+                                onMouseDown={(e) => e.stopPropagation()}
                                 onClick={(e) => e.stopPropagation()}
                                 title="Open link in new tab"
                                 className="p-0.5 rounded bg-sky-500/15 text-sky-600 dark:text-sky-400 hover:bg-sky-500/25 shrink-0"
@@ -2581,36 +3521,59 @@ export function SpreadsheetView() {
                               {showDropdownAffordance && (
                                 <button
                                   type="button"
+                                  onMouseDown={(e) => e.stopPropagation()}
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     setSelectedCell(cellKey);
                                     openCellPicker(cellKey, col, e.currentTarget.closest('td') as HTMLElement);
                                   }}
                                   className="opacity-0 group-hover/cell:opacity-100 data-[selected=true]:opacity-100 p-0.5 rounded hover:bg-black/10 dark:hover:bg-white/10 shrink-0"
-                                  data-selected={isSelected}
+                                  data-selected={isPrimary}
                                 >
                                   <ChevronDown size={11} />
                                 </button>
                               )}
                             </div>
                           ) : (
-                            <div className="flex items-center justify-between gap-1 w-full">
-                              <span className="truncate">{displayVal}</span>
+                            <div className={`flex items-center justify-between gap-1 w-full ${wrapped ? 'items-start' : ''}`}>
+                              <span className={wrapped ? 'whitespace-pre-wrap break-words w-full' : 'truncate'}>
+                                {displayVal}
+                              </span>
                               {showDropdownAffordance && (
                                 <button
                                   type="button"
+                                  onMouseDown={(e) => e.stopPropagation()}
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     setSelectedCell(cellKey);
                                     openCellPicker(cellKey, col, e.currentTarget.closest('td') as HTMLElement);
                                   }}
                                   className="opacity-0 group-hover/cell:opacity-100 data-[selected=true]:opacity-100 p-0.5 rounded hover:bg-black/10 dark:hover:bg-white/10 shrink-0 text-zinc-400"
-                                  data-selected={isSelected}
+                                  data-selected={isPrimary}
                                 >
                                   <ChevronDown size={11} />
                                 </button>
                               )}
                             </div>
+                          )}
+
+                          {/* Drag-Down / Auto-Fill Corner Handle */}
+                          {isSelectionBottomRight && !isEditing && !currentTab.isLocked && (
+                            <div
+                              onMouseDown={(e) => {
+                                e.stopPropagation();
+                                e.preventDefault();
+                                setLastAutoFill(null);
+                                setFillDrag({
+                                  sourceRange: { ...selectionRange },
+                                  targetRange: { ...selectionRange },
+                                  direction: 'down',
+                                });
+                              }}
+                              onDoubleClick={handleFillHandleDoubleClick}
+                              title="Drag down/across to auto-fill values & formulas • Double-click to fill to bottom"
+                              className="absolute -bottom-[3px] -right-[3px] w-2.5 h-2.5 bg-emerald-500 border border-white dark:border-zinc-950 rounded-[2px] cursor-crosshair z-25 shadow-xs hover:scale-125 transition-transform"
+                            />
                           )}
                         </td>
                       );
@@ -2622,38 +3585,75 @@ export function SpreadsheetView() {
           </table>
         )}
 
-        {/* Bottom Row Controls */}
-        <div className="p-3 sm:p-4 flex items-center gap-2 flex-wrap">
+        {/* Bottom Row Controls + Floating AutoFill Options Pill */}
+        <div className="p-2.5 sm:p-3 flex items-center gap-2 flex-wrap">
           <button
             onClick={() => handleAddRows(10)}
-            className={`flex items-center gap-1 px-3 py-1.5 rounded-lg border text-xs font-medium cursor-pointer ${
+            className={`flex items-center gap-1 px-2.5 py-1 rounded-lg border text-xs font-medium cursor-pointer ${
               isDark ? 'bg-zinc-800 hover:bg-zinc-700 border-zinc-700 text-zinc-200' : 'bg-stone-100 hover:bg-stone-200 border-stone-300 text-stone-700'
             }`}
           >
-            <Plus size={13} />
+            <Plus size={12} />
             <span>+10 Rows</span>
           </button>
           <button
             onClick={() => handleAddRows(50)}
-            className={`flex items-center gap-1 px-3 py-1.5 rounded-lg border text-xs font-medium cursor-pointer ${
+            className={`flex items-center gap-1 px-2.5 py-1 rounded-lg border text-xs font-medium cursor-pointer ${
               isDark ? 'bg-zinc-800 hover:bg-zinc-700 border-zinc-700 text-zinc-200' : 'bg-stone-100 hover:bg-stone-200 border-stone-300 text-stone-700'
             }`}
           >
-            <Plus size={13} />
+            <Plus size={12} />
             <span>+50 Rows</span>
           </button>
-          <span className="text-xs text-zinc-500 dark:text-zinc-400">
+          <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
             Showing {visibleRows.length} of {currentTab.rowCount} rows
           </span>
+
+          {lastAutoFill && (
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className={`ml-auto flex items-center gap-1 px-2 py-1 rounded-lg border shadow-sm text-[11px] ${
+                isDark ? 'bg-zinc-900 border-emerald-500/40 text-zinc-200' : 'bg-emerald-50 border-emerald-300 text-stone-800'
+              }`}
+            >
+              <span className="font-semibold text-emerald-600 dark:text-emerald-400 mr-1">AutoFill:</span>
+              {([
+                ['auto', 'Smart'],
+                ['copy', 'Copy Cells'],
+                ['series', 'Fill Series'],
+                ['format', 'Format Only'],
+              ] as Array<[FillMode, string]>).map(([m, lbl]) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => handleReapplyAutoFillMode(m)}
+                  className={`px-1.5 py-0.5 rounded font-medium cursor-pointer ${
+                    lastAutoFill.mode === m
+                      ? 'bg-emerald-600 text-white'
+                      : 'hover:bg-black/10 dark:hover:bg-white/10'
+                  }`}
+                >
+                  {lbl}
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() => setLastAutoFill(null)}
+                className="p-0.5 text-zinc-400 hover:text-zinc-200 ml-0.5"
+              >
+                <X size={11} />
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
-      {/* 5. MULTI-SHEET TABS BAR */}
+      {/* 5. MULTI-SHEET TABS BAR + SELECTION SUMMARY */}
       <div
-        className={`px-2 sm:px-3 py-2 flex items-center justify-between gap-2 border-t shrink-0 min-h-[44px] ${
+        className={`px-2 sm:px-3 py-1.5 flex items-center justify-between gap-2 border-t shrink-0 min-h-[40px] ${
           isDark ? 'bg-[#12161f] border-zinc-800' : 'bg-stone-100 border-stone-300'
         }`}
-        style={{ paddingBottom: 'max(0.5rem, env(safe-area-inset-bottom, 0px))' }}
+        style={{ paddingBottom: 'max(0.375rem, env(safe-area-inset-bottom, 0px))' }}
       >
         <div className="flex items-center gap-1 min-w-0 grow">
           <button
@@ -2663,67 +3663,85 @@ export function SpreadsheetView() {
               isDark ? 'hover:bg-zinc-800 text-zinc-400 hover:text-zinc-100' : 'hover:bg-stone-200 text-stone-700'
             }`}
           >
-            <Plus size={15} />
+            <Plus size={14} />
+          </button>
+
+          <button
+            onClick={() => handleDuplicateTab(currentTab.id)}
+            title="Duplicate active sheet tab"
+            className={`p-1.5 rounded-lg transition-colors cursor-pointer shrink-0 ${
+              isDark ? 'hover:bg-zinc-800 text-sky-400 hover:text-sky-300' : 'hover:bg-stone-200 text-sky-600'
+            }`}
+          >
+            <CopyPlus size={14} />
           </button>
 
           <button
             type="button"
             onClick={() => tabsScrollRef.current?.scrollBy({ left: -200, behavior: 'smooth' })}
             title="Scroll tabs left"
-            className="px-1.5 py-1 rounded text-xs text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/40 shrink-0 cursor-pointer"
+            className="px-1 py-0.5 rounded text-xs text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/40 shrink-0 cursor-pointer"
           >
             ‹
           </button>
 
-          <div ref={tabsScrollRef} className="flex items-center gap-1.5 overflow-x-auto scrollbar-none min-w-0">
-
-          {workbook.tabs.map((tab) => {
-            const isActive = tab.id === currentTab.id;
-            return (
-              <div
-                key={tab.id}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setWorkbook((prev) => ({ ...prev, activeTab: tab.id }));
-                  setSelectedCell('A2');
-                  setCellPicker(null);
-                  setStatusFilter('all');
-                }}
-                onDoubleClick={(e) => {
-                  e.stopPropagation();
-                  setRenamingTabId(tab.id);
-                  setRenameTabValue(tab.name);
-                }}
-                className={`group flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-all border shrink-0 ${
-                  isActive
-                    ? isDark
-                      ? 'bg-zinc-900 border-emerald-500/60 text-white shadow-xs font-semibold'
-                      : 'bg-white border-emerald-600/50 text-stone-900 shadow-xs font-semibold'
-                    : isDark
-                    ? 'bg-transparent border-transparent hover:bg-zinc-800/80 text-zinc-400 hover:text-white'
-                    : 'bg-transparent border-transparent hover:bg-stone-200/80 text-stone-600 hover:text-stone-950'
-                }`}
-              >
-                <div className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: tab.color || '#10b981' }} />
-                {renamingTabId === tab.id ? (
-                  <input
-                    type="text"
-                    value={renameTabValue}
-                    autoFocus
-                    onClick={(e) => e.stopPropagation()}
-                    onChange={(e) => setRenameTabValue(e.target.value)}
-                    onBlur={() => handleRenameTab(tab.id, renameTabValue)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') handleRenameTab(tab.id, renameTabValue);
-                      if (e.key === 'Escape') setRenamingTabId(null);
-                    }}
-                    className="w-28 px-1 py-0 text-xs bg-white dark:bg-zinc-800 border border-emerald-500 rounded outline-hidden"
-                  />
-                ) : (
-                  <span className="truncate max-w-[160px]">{tab.name}</span>
-                )}
-                {tab.isLocked && <Lock size={10} className="text-amber-500 shrink-0" />}
-                {isActive && (
+          <div ref={tabsScrollRef} className="flex items-center gap-1 overflow-x-auto scrollbar-none min-w-0">
+            {workbook.tabs.map((tab) => {
+              const isActive = tab.id === currentTab.id;
+              return (
+                <div
+                  key={tab.id}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setWorkbook((prev) => ({ ...prev, activeTab: tab.id }));
+                    setSelectedCell('A2');
+                    setCellPicker(null);
+                    setStatusFilter('all');
+                    setLastAutoFill(null);
+                  }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setTabMenu({
+                      tabId: tab.id,
+                      top: Math.max(8, e.clientY - 270),
+                      left: Math.max(8, Math.min(e.clientX, window.innerWidth - 220)),
+                    });
+                  }}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    setRenamingTabId(tab.id);
+                    setRenameTabValue(tab.name);
+                  }}
+                  className={`group flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11.5px] font-medium cursor-pointer transition-all border shrink-0 ${
+                    isActive
+                      ? isDark
+                        ? 'bg-zinc-900 border-emerald-500/60 text-white shadow-xs font-semibold'
+                        : 'bg-white border-emerald-600/50 text-stone-900 shadow-xs font-semibold'
+                      : isDark
+                      ? 'bg-transparent border-transparent hover:bg-zinc-800/80 text-zinc-400 hover:text-white'
+                      : 'bg-transparent border-transparent hover:bg-stone-200/80 text-stone-600 hover:text-stone-950'
+                  }`}
+                >
+                  <div className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: tab.color || '#10b981' }} />
+                  {renamingTabId === tab.id ? (
+                    <input
+                      type="text"
+                      value={renameTabValue}
+                      autoFocus
+                      onClick={(e) => e.stopPropagation()}
+                      onChange={(e) => setRenameTabValue(e.target.value)}
+                      onBlur={() => handleRenameTab(tab.id, renameTabValue)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') handleRenameTab(tab.id, renameTabValue);
+                        if (e.key === 'Escape') setRenamingTabId(null);
+                      }}
+                      className="w-28 px-1 py-0 text-xs bg-white dark:bg-zinc-800 border border-emerald-500 rounded outline-hidden"
+                    />
+                  ) : (
+                    <span className="truncate max-w-[140px]">{tab.name}</span>
+                  )}
+                  {tab.isLocked && <Lock size={10} className="text-amber-500 shrink-0" />}
                   <button
                     type="button"
                     onClick={(e) => {
@@ -2731,59 +3749,194 @@ export function SpreadsheetView() {
                       const rect = e.currentTarget.getBoundingClientRect();
                       setTabMenu({
                         tabId: tab.id,
-                        top: Math.max(8, rect.top - 220),
-                        left: Math.max(8, Math.min(rect.left, window.innerWidth - 210)),
+                        top: Math.max(8, rect.top - 270),
+                        left: Math.max(8, Math.min(rect.left, window.innerWidth - 220)),
                       });
                     }}
-                    className="p-0.5 rounded hover:bg-black/10 dark:hover:bg-white/10"
+                    className={`p-0.5 rounded hover:bg-black/10 dark:hover:bg-white/10 ${
+                      isActive ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                    }`}
                   >
                     <ChevronDown size={11} />
                   </button>
-                )}
-              </div>
-            );
-          })}
+                </div>
+              );
+            })}
           </div>
 
           <button
             type="button"
             onClick={() => tabsScrollRef.current?.scrollBy({ left: 200, behavior: 'smooth' })}
             title="Scroll tabs right"
-            className="px-1.5 py-1 rounded text-xs text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/40 shrink-0 cursor-pointer"
+            className="px-1 py-0.5 rounded text-xs text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/40 shrink-0 cursor-pointer"
           >
             ›
           </button>
         </div>
 
-        <div className="text-[11px] hidden lg:flex items-center gap-2 text-zinc-500 dark:text-zinc-400 shrink-0 pl-3">
-          <span>Double-click tab to rename</span>
-          <span>•</span>
-          <span className="text-emerald-600 dark:text-emerald-400 font-semibold">Agency OS Sheets</span>
+        {/* Live Selection Summary or Brand Badge */}
+        <div className="text-[11px] flex items-center gap-2 text-zinc-500 dark:text-zinc-400 shrink-0 pl-2">
+          {selectionSummary ? (
+            <div className="flex items-center gap-2 px-2 py-0.5 rounded-md bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 font-semibold">
+              <span>Count: {selectionSummary.nonEmpty}</span>
+              {selectionSummary.numCount > 0 && (
+                <>
+                  <span>•</span>
+                  <span>Sum: {selectionSummary.sum.toLocaleString()}</span>
+                  {selectionSummary.avg !== null && (
+                    <span className="hidden sm:inline">• Avg: {selectionSummary.avg.toLocaleString()}</span>
+                  )}
+                </>
+              )}
+            </div>
+          ) : (
+            <div className="hidden xl:flex items-center gap-2">
+              <span>Right-click tab to duplicate</span>
+              <span>•</span>
+              <span className="text-emerald-600 dark:text-emerald-400 font-semibold">Agency OS Sheets</span>
+            </div>
+          )}
         </div>
       </div>
 
       {/* ==================== PORTAL MENUS & MODALS ==================== */}
 
-      {/* Templates Portal Menu */}
+      {/* Formula Picker Portal Menu */}
       {typeof document !== 'undefined' &&
-        showTemplates &&
-        templatesAnchor &&
+        showFxMenu &&
+        fxMenuAnchor &&
         createPortal(
           <>
             <div
               className="fixed inset-0 z-[99998]"
               onClick={() => {
-                setShowTemplates(false);
-                setTemplatesAnchor(null);
+                setShowFxMenu(false);
+                setFxMenuAnchor(null);
               }}
             />
             <div
-              style={{ position: 'fixed', top: `${templatesAnchor.top}px`, left: `${templatesAnchor.left}px` }}
+              style={{ position: 'fixed', top: `${fxMenuAnchor.top}px`, left: `${fxMenuAnchor.left}px` }}
               onClick={(e) => e.stopPropagation()}
-              className={`fixed w-72 rounded-xl border shadow-2xl z-[99999] p-2 ${
+              className={`fixed w-76 max-h-[65vh] overflow-y-auto rounded-xl border shadow-2xl z-[99999] p-2 ${
                 isDark ? 'bg-[#181b22] border-zinc-700 text-zinc-100' : 'bg-white border-stone-200 text-stone-900'
               }`}
             >
+              <div className="text-[10px] font-bold uppercase tracking-wider px-2 py-1 text-zinc-400 flex items-center justify-between">
+                <span>Insert Formula into {selectedCell}</span>
+                <span className="text-emerald-500 font-normal normal-case">Click cells to add refs</span>
+              </div>
+              {FORMULA_CATALOG.map((fn) => (
+                <button
+                  key={fn.name}
+                  type="button"
+                  onClick={() => {
+                    setShowFxMenu(false);
+                    setFxMenuAnchor(null);
+                    if (currentTab.isLocked) {
+                      toast.error('Sheet is locked');
+                      return;
+                    }
+                    setEditSource('formula');
+                    setIsEditing(true);
+                    setFormulaValue(fn.template);
+                    setEditValue(fn.template);
+                    setTimeout(() => formulaInputRef.current?.focus(), 20);
+                  }}
+                  className={`w-full text-left px-2.5 py-1.5 rounded-lg transition-colors group ${
+                    isDark ? 'hover:bg-zinc-800' : 'hover:bg-stone-100'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400">{fn.name}</span>
+                    <code className="text-[10px] text-zinc-400">{fn.syntax}</code>
+                  </div>
+                  <div className="text-[10.5px] text-zinc-500 dark:text-zinc-400">{fn.desc}</div>
+                </button>
+              ))}
+            </div>
+          </>,
+          document.body
+        )}
+
+      {/* File, Import/Export & Templates Portal Menu */}
+      {typeof document !== 'undefined' &&
+        showFileMenu &&
+        fileMenuAnchor &&
+        createPortal(
+          <>
+            <div
+              className="fixed inset-0 z-[99998]"
+              onClick={() => {
+                setShowFileMenu(false);
+                setFileMenuAnchor(null);
+              }}
+            />
+            <div
+              style={{ position: 'fixed', top: `${fileMenuAnchor.top}px`, left: `${fileMenuAnchor.left}px` }}
+              onClick={(e) => e.stopPropagation()}
+              className={`fixed w-72 max-h-[80vh] overflow-y-auto rounded-xl border shadow-2xl z-[99999] p-2 ${
+                isDark ? 'bg-[#181b22] border-zinc-700 text-zinc-100' : 'bg-white border-stone-200 text-stone-900'
+              }`}
+            >
+              <div className="text-[10px] font-bold uppercase tracking-wider px-2 py-1 text-zinc-400">
+                Sheet Actions
+              </div>
+              <button
+                onClick={() => {
+                  handleDuplicateTab(currentTab.id);
+                  setShowFileMenu(false);
+                }}
+                className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium ${
+                  isDark ? 'hover:bg-zinc-800' : 'hover:bg-stone-100'
+                }`}
+              >
+                <CopyPlus size={13} className="text-sky-500" />
+                <span>Duplicate Current Sheet</span>
+              </button>
+              <button
+                onClick={() => {
+                  handleExportXlsx();
+                  setShowFileMenu(false);
+                }}
+                disabled={exportingXlsx}
+                className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium ${
+                  isDark ? 'hover:bg-zinc-800 text-emerald-400' : 'hover:bg-stone-100 text-emerald-700'
+                }`}
+              >
+                <Download size={13} />
+                <span>Export All Sheets (.xlsx)</span>
+              </button>
+              <button
+                onClick={() => {
+                  handleExportCsv();
+                  setShowFileMenu(false);
+                }}
+                className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium ${
+                  isDark ? 'hover:bg-zinc-800' : 'hover:bg-stone-100'
+                }`}
+              >
+                <Download size={13} />
+                <span>Export Current Sheet (.csv)</span>
+              </button>
+              <label
+                className={`cursor-pointer w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium ${
+                  isDark ? 'hover:bg-zinc-800' : 'hover:bg-stone-100'
+                }`}
+              >
+                <Upload size={13} />
+                <span>Import CSV into Current Tab</span>
+                <input
+                  type="file"
+                  accept=".csv"
+                  onChange={(e) => {
+                    handleImportCsv(e);
+                    setShowFileMenu(false);
+                  }}
+                  className="hidden"
+                />
+              </label>
+
+              <div className="h-px bg-stone-200 dark:bg-zinc-800 my-1.5" />
               <div className="text-[10px] font-bold uppercase tracking-wider px-2 py-1 text-zinc-400">
                 Add Tab From Template
               </div>
@@ -2791,7 +3944,7 @@ export function SpreadsheetView() {
                 <button
                   key={k}
                   onClick={() => handleLoadTemplate(k)}
-                  className={`w-full text-left px-2.5 py-2 rounded-lg transition-colors group ${
+                  className={`w-full text-left px-2.5 py-1.5 rounded-lg transition-colors group ${
                     isDark ? 'hover:bg-zinc-800' : 'hover:bg-stone-100'
                   }`}
                 >
@@ -2825,11 +3978,11 @@ export function SpreadsheetView() {
               className="fixed z-[99999] p-3 rounded-xl border border-stone-200 dark:border-zinc-700 bg-white dark:bg-[#1a1d24] shadow-2xl w-64"
             >
               <div className="flex items-center justify-between mb-2">
-                <span className="text-xs font-semibold">Fill Color</span>
+                <span className="text-xs font-semibold">Fill Color ({selectionLabel})</span>
                 <button
                   type="button"
                   onClick={() => {
-                    updateCell(selectedCell, { bg: undefined });
+                    updateSelectedRangeFormat({ bg: undefined });
                     setShowColorPicker(null);
                   }}
                   className="text-[11px] text-rose-500 hover:underline"
@@ -2842,7 +3995,7 @@ export function SpreadsheetView() {
                   <button
                     key={p.name}
                     onClick={() => {
-                      updateCell(selectedCell, { bg: p.color === 'transparent' ? undefined : p.color });
+                      updateSelectedRangeFormat({ bg: p.color === 'transparent' ? undefined : p.color });
                       setShowColorPicker(null);
                     }}
                     title={p.name}
@@ -2856,7 +4009,7 @@ export function SpreadsheetView() {
                   <button
                     key={i}
                     onClick={() => {
-                      updateCell(selectedCell, { bg: c });
+                      updateSelectedRangeFormat({ bg: c });
                       setShowColorPicker(null);
                     }}
                     className="h-4.5 w-4.5 rounded-xs border border-zinc-400/40"
@@ -2881,11 +4034,11 @@ export function SpreadsheetView() {
               className="fixed z-[99999] p-3 rounded-xl border border-stone-200 dark:border-zinc-700 bg-white dark:bg-[#1a1d24] shadow-2xl w-64"
             >
               <div className="flex items-center justify-between mb-2">
-                <span className="text-xs font-semibold">Text Color</span>
+                <span className="text-xs font-semibold">Text Color ({selectionLabel})</span>
                 <button
                   type="button"
                   onClick={() => {
-                    updateCell(selectedCell, { color: undefined });
+                    updateSelectedRangeFormat({ color: undefined });
                     setShowColorPicker(null);
                   }}
                   className="text-[11px] text-rose-500 hover:underline"
@@ -2898,7 +4051,7 @@ export function SpreadsheetView() {
                   <button
                     key={i}
                     onClick={() => {
-                      updateCell(selectedCell, { color: c });
+                      updateSelectedRangeFormat({ color: c });
                       setShowColorPicker(null);
                     }}
                     className="h-4.5 w-4.5 rounded-xs border border-zinc-400/40"
@@ -3024,7 +4177,7 @@ export function SpreadsheetView() {
             <div
               style={{ position: 'fixed', top: `${colMenu.top}px`, left: `${colMenu.left}px` }}
               onClick={(e) => e.stopPropagation()}
-              className="fixed z-[99999] w-52 rounded-xl border border-stone-200 dark:border-zinc-700 bg-white dark:bg-[#181c25] shadow-2xl p-1.5 text-xs space-y-0.5"
+              className="fixed z-[99999] w-56 rounded-xl border border-stone-200 dark:border-zinc-700 bg-white dark:bg-[#181c25] shadow-2xl p-1.5 text-xs space-y-0.5"
             >
               <button
                 onClick={() => {
@@ -3046,6 +4199,27 @@ export function SpreadsheetView() {
                 className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-stone-100 dark:hover:bg-zinc-800 text-left text-violet-600 dark:text-violet-400 font-medium"
               >
                 <SlidersHorizontal size={13} /> Customize Dropdown
+              </button>
+              <button
+                onClick={() => {
+                  handleToggleColumnWrap(colMenu.col);
+                  setColMenu(null);
+                }}
+                className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg hover:bg-stone-100 dark:hover:bg-zinc-800 text-left"
+              >
+                <span className="flex items-center gap-2">
+                  <WrapText size={13} className="text-emerald-500" /> Wrap Column Text
+                </span>
+                {currentTab.colWrap?.[colMenu.col] && <Check size={12} className="text-emerald-500" />}
+              </button>
+              <button
+                onClick={() => {
+                  handleAutoFitColumn(colMenu.col);
+                  setColMenu(null);
+                }}
+                className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-stone-100 dark:hover:bg-zinc-800 text-left"
+              >
+                <Maximize2 size={13} /> Auto-Fit Width
               </button>
               <div className="h-px bg-stone-200 dark:bg-zinc-800 my-1" />
               <button
@@ -3108,37 +4282,82 @@ export function SpreadsheetView() {
             <div
               style={{ position: 'fixed', top: `${contextMenu.top}px`, left: `${contextMenu.left}px` }}
               onClick={(e) => e.stopPropagation()}
-              className="fixed z-[99999] w-52 rounded-xl border border-stone-200 dark:border-zinc-700 bg-white dark:bg-[#181c25] shadow-2xl p-1.5 text-xs space-y-0.5"
+              className="fixed z-[99999] w-56 rounded-xl border border-stone-200 dark:border-zinc-700 bg-white dark:bg-[#181c25] shadow-2xl p-1.5 text-xs space-y-0.5"
             >
               <button
                 onClick={() => {
-                  setCopiedCell(currentTab.data[contextMenu.cellKey] ? { ...currentTab.data[contextMenu.cellKey] } : { v: '' });
+                  handleCopyRange(false);
                   setContextMenu(null);
-                  toast.info(`Copied ${contextMenu.cellKey}`);
                 }}
-                className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-stone-100 dark:hover:bg-zinc-800 text-left"
+                className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg hover:bg-stone-100 dark:hover:bg-zinc-800 text-left"
               >
-                <Copy size={13} /> Copy Cell
+                <span className="flex items-center gap-2">
+                  <Copy size={13} /> Copy ({selectionLabel})
+                </span>
+                <kbd className="text-[10px] text-zinc-400">Ctrl+C</kbd>
               </button>
-              {copiedCell && (
-                <button
-                  onClick={() => {
-                    updateCell(contextMenu.cellKey, copiedCell);
-                    setContextMenu(null);
-                  }}
-                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-stone-100 dark:hover:bg-zinc-800 text-left"
-                >
-                  <ClipboardPaste size={13} /> Paste Cell
-                </button>
-              )}
               <button
                 onClick={() => {
-                  updateCell(contextMenu.cellKey, { v: '' });
+                  handleCopyRange(true);
+                  setContextMenu(null);
+                }}
+                className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg hover:bg-stone-100 dark:hover:bg-zinc-800 text-left"
+              >
+                <span className="flex items-center gap-2">
+                  <Scissors size={13} /> Cut
+                </span>
+                <kbd className="text-[10px] text-zinc-400">Ctrl+X</kbd>
+              </button>
+              <button
+                onClick={() => {
+                  handlePasteRange(false);
+                  setContextMenu(null);
+                }}
+                className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg hover:bg-stone-100 dark:hover:bg-zinc-800 text-left"
+              >
+                <span className="flex items-center gap-2">
+                  <ClipboardPaste size={13} /> Paste
+                </span>
+                <kbd className="text-[10px] text-zinc-400">Ctrl+V</kbd>
+              </button>
+              <button
+                onClick={() => {
+                  handlePasteRange(true);
                   setContextMenu(null);
                 }}
                 className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-stone-100 dark:hover:bg-zinc-800 text-left"
               >
-                <X size={13} /> Clear Cell
+                <ClipboardPaste size={13} /> Paste Values Only
+              </button>
+              <button
+                onClick={() => {
+                  handleFillDown();
+                  setContextMenu(null);
+                }}
+                className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg hover:bg-stone-100 dark:hover:bg-zinc-800 text-left text-emerald-600 dark:text-emerald-400"
+              >
+                <span className="flex items-center gap-2">
+                  <ArrowDownToLine size={13} /> Fill Down
+                </span>
+                <kbd className="text-[10px] text-zinc-400">Ctrl+D</kbd>
+              </button>
+              <button
+                onClick={() => {
+                  handleToggleSelectionWrap();
+                  setContextMenu(null);
+                }}
+                className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-stone-100 dark:hover:bg-zinc-800 text-left"
+              >
+                <WrapText size={13} /> Toggle Text Wrap
+              </button>
+              <button
+                onClick={() => {
+                  updateSelectedRangeFormat({ v: '' });
+                  setContextMenu(null);
+                }}
+                className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-stone-100 dark:hover:bg-zinc-800 text-left"
+              >
+                <X size={13} /> Clear Contents
               </button>
               <div className="h-px bg-stone-200 dark:bg-zinc-800 my-1" />
               <button
@@ -3202,7 +4421,7 @@ export function SpreadsheetView() {
             <div
               style={{ position: 'fixed', top: `${tabMenu.top}px`, left: `${tabMenu.left}px` }}
               onClick={(e) => e.stopPropagation()}
-              className="fixed z-[99999] w-52 rounded-xl border border-stone-200 dark:border-zinc-700 bg-white dark:bg-[#181c25] shadow-2xl p-2 text-xs space-y-1"
+              className="fixed z-[99999] w-56 rounded-xl border border-stone-200 dark:border-zinc-700 bg-white dark:bg-[#181c25] shadow-2xl p-2 text-xs space-y-1"
             >
               <button
                 onClick={() => {
@@ -3222,10 +4441,30 @@ export function SpreadsheetView() {
                   handleDuplicateTab(tabMenu.tabId);
                   setTabMenu(null);
                 }}
-                className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-stone-100 dark:hover:bg-zinc-800 text-left"
+                className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-stone-100 dark:hover:bg-zinc-800 text-left text-sky-600 dark:text-sky-400 font-medium"
               >
                 <CopyPlus size={13} /> Duplicate Sheet
               </button>
+              <div className="flex gap-1">
+                <button
+                  onClick={() => {
+                    handleMoveTab(tabMenu.tabId, -1);
+                    setTabMenu(null);
+                  }}
+                  className="flex-1 flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg hover:bg-stone-100 dark:hover:bg-zinc-800"
+                >
+                  <ArrowLeft size={12} /> Move Left
+                </button>
+                <button
+                  onClick={() => {
+                    handleMoveTab(tabMenu.tabId, 1);
+                    setTabMenu(null);
+                  }}
+                  className="flex-1 flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg hover:bg-stone-100 dark:hover:bg-zinc-800"
+                >
+                  Move Right <ArrowRight size={12} />
+                </button>
+              </div>
               <button
                 onClick={() => {
                   handleToggleLock(tabMenu.tabId);
@@ -3267,6 +4506,195 @@ export function SpreadsheetView() {
               )}
             </div>
           </>,
+          document.body
+        )}
+
+      {/* Customize Sheet Modal (More Customization Options) */}
+      {typeof document !== 'undefined' &&
+        showCustomizeSheet &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[99999] flex items-center justify-center bg-black/55 p-3 sm:p-4"
+            onClick={() => setShowCustomizeSheet(false)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              data-modal="true"
+              className="w-full max-w-xl rounded-2xl border border-stone-200 dark:border-zinc-700 bg-white dark:bg-[#161a23] p-4 sm:p-5 shadow-2xl space-y-4 max-h-[88vh] overflow-y-auto"
+            >
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="text-base font-bold flex items-center gap-2">
+                    <Settings2 size={16} className="text-emerald-500" />
+                    Customize "{currentTab.name}"
+                  </h3>
+                  <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                    Adjust layout density, text wrapping, freeze panes, gridlines, and add calendar columns.
+                  </p>
+                </div>
+                <button
+                  onClick={() => setShowCustomizeSheet(false)}
+                  className="p-1 rounded-lg hover:bg-stone-100 dark:hover:bg-zinc-800"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+
+              {/* Display & Layout Toggles */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                <label className="flex items-center justify-between p-2.5 rounded-xl border border-stone-200 dark:border-zinc-700 cursor-pointer">
+                  <span>
+                    <strong className="block">Wrap All Text in Sheet</strong>
+                    <small className="text-zinc-400">Auto-expand rows for multi-line cells</small>
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(currentTab.wrapAll)}
+                    onChange={(e) => updateTabSettings({ wrapAll: e.target.checked })}
+                  />
+                </label>
+
+                <label className="flex items-center justify-between p-2.5 rounded-xl border border-stone-200 dark:border-zinc-700 cursor-pointer">
+                  <span>
+                    <strong className="block">Alternating Row Colors</strong>
+                    <small className="text-zinc-400">Subtle zebra striping for readability</small>
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(currentTab.stripedRows)}
+                    onChange={(e) => updateTabSettings({ stripedRows: e.target.checked })}
+                  />
+                </label>
+
+                <label className="flex items-center justify-between p-2.5 rounded-xl border border-stone-200 dark:border-zinc-700 cursor-pointer">
+                  <span>
+                    <strong className="block">Freeze Header Row (Row 1)</strong>
+                    <small className="text-zinc-400">Keep column titles visible on scroll</small>
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={currentTab.frozenHeader !== false}
+                    onChange={(e) => updateTabSettings({ frozenHeader: e.target.checked })}
+                  />
+                </label>
+
+                <label className="flex items-center justify-between p-2.5 rounded-xl border border-stone-200 dark:border-zinc-700 cursor-pointer">
+                  <span>
+                    <strong className="block">Freeze First Column (Col A)</strong>
+                    <small className="text-zinc-400">Pin Date column on horizontal scroll</small>
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(currentTab.frozenFirstCol)}
+                    onChange={(e) => updateTabSettings({ frozenFirstCol: e.target.checked })}
+                  />
+                </label>
+
+                <label className="flex items-center justify-between p-2.5 rounded-xl border border-stone-200 dark:border-zinc-700 cursor-pointer">
+                  <span>
+                    <strong className="block">Show Cell Gridlines</strong>
+                    <small className="text-zinc-400">Toggle grid borders across sheet</small>
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={currentTab.showGridlines !== false}
+                    onChange={(e) => updateTabSettings({ showGridlines: e.target.checked })}
+                  />
+                </label>
+
+                <div className="flex items-center justify-between p-2.5 rounded-xl border border-stone-200 dark:border-zinc-700">
+                  <span>
+                    <strong className="block">Default Font Size</strong>
+                    <small className="text-zinc-400">Base text size for cells</small>
+                  </span>
+                  <select
+                    value={currentTab.defaultFontSize || 12}
+                    onChange={(e) => updateTabSettings({ defaultFontSize: Number(e.target.value) })}
+                    className="px-2 py-1 rounded-lg border border-stone-300 dark:border-zinc-700 bg-stone-50 dark:bg-zinc-900"
+                  >
+                    {[10, 11, 12, 13, 14, 15, 16].map((s) => (
+                      <option key={s} value={s}>
+                        {s}px
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {/* Row Density */}
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold block">Row Height Density</label>
+                <div className="grid grid-cols-3 gap-2 text-xs">
+                  {([
+                    ['compact', 'Compact (26px)'],
+                    ['standard', 'Standard (30px)'],
+                    ['comfortable', 'Comfortable (42px)'],
+                  ] as const).map(([key, lbl]) => {
+                    const active = (currentTab.rowDensity || 'standard') === key;
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => updateTabSettings({ rowDensity: key })}
+                        className={`py-2 px-3 rounded-xl border font-medium cursor-pointer transition-colors ${
+                          active
+                            ? 'bg-emerald-600 text-white border-emerald-600'
+                            : 'border-stone-200 dark:border-zinc-700 hover:bg-stone-100 dark:hover:bg-zinc-800'
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Quick-Add Social Media Calendar Columns */}
+              <div className="space-y-2 pt-2 border-t border-stone-200 dark:border-zinc-800">
+                <div className="text-xs font-semibold">Quick-Add Social Media Calendar Columns</div>
+                <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                  Click any preset below to insert it right after the last active column.
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {QUICK_ADD_COLUMNS.map((colPreset) => (
+                    <button
+                      key={colPreset.title}
+                      type="button"
+                      disabled={currentTab.isLocked}
+                      onClick={() => {
+                        const lastCol = colLetter(Math.max(0, currentTab.colCount - 1));
+                        handleInsertColumn(lastCol, true, colPreset);
+                      }}
+                      className="px-2.5 py-1 rounded-lg text-[11px] font-medium border border-stone-200 dark:border-zinc-700 hover:border-emerald-500 hover:text-emerald-600 dark:hover:text-emerald-400 transition-colors cursor-pointer"
+                    >
+                      + {colPreset.title}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Sheet Tab Actions */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-stone-200 dark:border-zinc-800">
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleDuplicateTab(currentTab.id);
+                    setShowCustomizeSheet(false);
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <CopyPlus size={13} /> Duplicate "{currentTab.name}"
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowCustomizeSheet(false)}
+                  className="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold cursor-pointer"
+                >
+                  Done
+                </button>
+              </div>
+            </div>
+          </div>,
           document.body
         )}
 
@@ -3320,11 +4748,11 @@ export function SpreadsheetView() {
       {typeof document !== 'undefined' &&
         dropdownEditorCol &&
         createPortal(
-          <div className="fixed inset-0 z-[99999] flex items-center justify-center bg-black/55 p-4" onClick={() => setDropdownEditorCol(null)}>
+          <div className="fixed inset-0 z-[99999] flex items-center justify-center bg-black/55 p-3 sm:p-4" onClick={() => setDropdownEditorCol(null)}>
             <div
               onClick={(e) => e.stopPropagation()}
               data-modal="true"
-              className="w-full max-w-lg rounded-2xl border border-stone-200 dark:border-zinc-700 bg-white dark:bg-[#161a23] p-5 shadow-2xl space-y-4 max-h-[90vh] flex flex-col"
+              className="w-full max-w-lg rounded-2xl border border-stone-200 dark:border-zinc-700 bg-white dark:bg-[#161a23] p-4 sm:p-5 shadow-2xl space-y-4 max-h-[88vh] flex flex-col"
             >
               <div className="flex items-center justify-between">
                 <div>
@@ -3341,7 +4769,6 @@ export function SpreadsheetView() {
                 </button>
               </div>
 
-              {/* Column Selector */}
               <div className="flex items-center gap-2">
                 <label className="text-xs font-semibold shrink-0">Target Column:</label>
                 <select
@@ -3357,7 +4784,6 @@ export function SpreadsheetView() {
                 </select>
               </div>
 
-              {/* Quick Presets */}
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="text-[11px] font-medium text-zinc-400 mr-1">Presets:</span>
                 {Object.entries(DROPDOWN_PRESETS).map(([pk, preset]) => (
@@ -3386,8 +4812,7 @@ export function SpreadsheetView() {
                 )}
               </div>
 
-              {/* Existing Options List */}
-              <div className="grow overflow-y-auto space-y-2 border rounded-xl p-3 border-stone-200 dark:border-zinc-800 bg-stone-50/50 dark:bg-zinc-900/40 min-h-[140px]">
+              <div className="grow overflow-y-auto space-y-2 border rounded-xl p-3 border-stone-200 dark:border-zinc-800 bg-stone-50/50 dark:bg-zinc-900/40 min-h-[120px]">
                 {!activeColConfig || activeColConfig.options.length === 0 ? (
                   <div className="text-center py-6 text-xs text-zinc-400">
                     No dropdown configured on Column {dropdownEditorCol}. Pick a preset above or add your first option below.
@@ -3464,7 +4889,6 @@ export function SpreadsheetView() {
                 )}
               </div>
 
-              {/* Add New Option Form */}
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
@@ -3513,11 +4937,11 @@ export function SpreadsheetView() {
       {typeof document !== 'undefined' &&
         showAddRecord &&
         createPortal(
-          <div className="fixed inset-0 z-[99999] flex items-center justify-center bg-black/55 p-4" onClick={() => setShowAddRecord(false)}>
+          <div className="fixed inset-0 z-[99999] flex items-center justify-center bg-black/55 p-3 sm:p-4" onClick={() => setShowAddRecord(false)}>
             <div
               onClick={(e) => e.stopPropagation()}
               data-modal="true"
-              className="w-full max-w-xl rounded-2xl border border-stone-200 dark:border-zinc-700 bg-white dark:bg-[#161a23] p-5 shadow-2xl space-y-4 max-h-[90vh] flex flex-col"
+              className="w-full max-w-xl rounded-2xl border border-stone-200 dark:border-zinc-700 bg-white dark:bg-[#161a23] p-4 sm:p-5 shadow-2xl space-y-4 max-h-[88vh] flex flex-col"
             >
               <div className="flex items-center justify-between">
                 <div>

@@ -349,7 +349,13 @@ export class SheetsController implements OnModuleInit {
           const cell = tab.data?.[`${colLetter(c)}${r}`];
           const val = cell?.v !== undefined && cell?.v !== null ? String(cell.v) : '';
           if (val) hasContent = true;
-          rowValues.push(val);
+          if (val.startsWith('=')) {
+            rowValues.push({ formula: val.slice(1) });
+          } else if (val !== '' && /^-?\d+(\.\d+)?$/.test(val.trim())) {
+            rowValues.push(Number(val.trim()));
+          } else {
+            rowValues.push(val);
+          }
         }
         if (!hasContent && r > 1) {
           ws.addRow([]);
@@ -361,22 +367,28 @@ export class SheetsController implements OnModuleInit {
           excelRow.eachCell((cell) => {
             cell.font = { name: 'Segoe UI', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
             cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F172A' } };
-            cell.alignment = { vertical: 'middle', horizontal: 'center' };
+            cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
           });
         } else {
-          excelRow.height = 21;
+          const customH = tab.rowHeights?.[String(r)];
+          if (customH) excelRow.height = Math.round(customH * 0.75);
+          else excelRow.height = 21;
           excelRow.eachCell((cell, colNum) => {
-            const cData = tab.data?.[`${colLetter(colNum - 1)}${r}`];
+            const colKey = colLetter(colNum - 1);
+            const cData = tab.data?.[`${colKey}${r}`];
+            const isWrapped = cData?.wrap !== undefined ? Boolean(cData.wrap) : Boolean(tab.colWrap?.[colKey]);
             cell.font = {
               name: 'Segoe UI',
-              size: 10,
+              size: cData?.fontSize ? Math.round(cData.fontSize * 0.75) : 10,
               bold: Boolean(cData?.bold),
               italic: Boolean(cData?.italic),
+              underline: Boolean(cData?.underline),
+              strike: Boolean(cData?.strike),
             };
             cell.alignment = {
-              vertical: 'middle',
+              vertical: (cData?.vAlign as any) || 'middle',
               horizontal: (cData?.align as any) || 'left',
-              wrapText: true,
+              wrapText: isWrapped,
             };
           });
         }

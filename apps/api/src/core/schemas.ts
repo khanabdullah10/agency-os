@@ -20,7 +20,7 @@ export const webUrl = z.string().trim().max(2000).transform(v => {
 }).refine(v => !v || validateWebUrl(v), 'Use a valid HTTP or HTTPS URL.');
 export const rules = z.object({ smm:z.literal(true), admin:z.boolean(), superAdmin:z.boolean(), client:z.boolean() }).strict();
 export const deadlineOffsets = z.object({script:z.number().int().min(0).max(365),clientScript:z.number().int().min(0).max(365).optional(),shoot:z.number().int().min(0).max(365),edit:z.number().int().min(0).max(365),internal:z.number().int().min(0).max(365),clientFinal:z.number().int().min(0).max(365),ready:z.number().int().min(0).max(365)}).strict();
-export const assignments = z.object({smm:id,writer:id.optional(),designer:id.optional(),editor:id.optional(),videographer:id.optional()}).strict();
+export const assignments = z.object({smm:id,strategist:id.optional(),writer:id.optional(),designer:id.optional(),editor:id.optional(),videographer:id.optional()}).strict();
 export const loginDto = z.object({email:z.string().email().max(254),password:z.string().min(1).max(128)}).strict();
 
 const baseUserSchema = z.object({ name:short.min(2),email:z.string().email().max(254),roleId:id.optional(),roleIds:z.array(id).min(1).max(20).optional(),phone:short.optional(),whatsapp:short.optional(),whatsappOptIn:z.boolean().default(false),password:z.string().min(12).max(128),clientId:id.optional(),avatarUrl:z.string().max(7000000).optional().nullable(), permissions:z.array(z.object({key:id,allowed:z.boolean()}).strict()).max(100).optional() }).strict();
@@ -34,7 +34,7 @@ export const clientDto = z.object({
  platforms:z.array(short).min(1).max(20),brand:brandDto,notes:text.optional(),
  approvalRules:rules,deadlineOffsets:deadlineOffsets,color:z.string().regex(/^#[0-9a-fA-F]{6}$/).default('#ea6b36'),
  avatarUrl:z.string().max(7000000).optional().nullable(),
- team:z.array(z.object({userId:id,responsibility:z.enum(['smm','writer','designer','editor','videographer','other'])}).strict()).max(50),
+ team:z.array(z.object({userId:id,responsibility:z.enum(['smm','strategist','writer','designer','editor','videographer','other'])}).strict()).max(50),
  socialAccounts:z.array(z.object({platform:short,handle:short,url:webUrl.or(z.literal('')).optional()}).strict()).max(30).default([]),
  login:z.object({name:short.min(2),email:z.string().email(),password:z.string().min(12).max(128),avatarUrl:z.string().max(7000000).optional().nullable()}).strict().optional()
 }).strict();

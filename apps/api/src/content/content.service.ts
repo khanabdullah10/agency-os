@@ -153,7 +153,7 @@ export class ContentService {
    const code = contentCode(c.id);
    await tx.chatMessage.create({ data: { threadId: defaultThread.id, authorId: a.id, body: '🎬 New content planned: **' + code + ' · ' + c.title + '** (' + c.platform + ' · ' + c.type + ') · View at /content/' + c.id } });
    await tx.chatThread.update({ where: { id: defaultThread.id }, data: { updatedAt: new Date() } });
-   const stakeholders = await this.getStakeholders(tx, a.agencyId, c, [d.assignees?.smm, d.assignees?.writer, d.assignees?.videographer, d.assignees?.editor, d.assignees?.designer]);
+   const stakeholders = await this.getStakeholders(tx, a.agencyId, c, [d.assignees?.smm, d.assignees?.strategist, d.assignees?.writer, d.assignees?.videographer, d.assignees?.editor, d.assignees?.designer]);
     await this.notices.emit(tx, stakeholders, { event: 'content.created', title: 'Content Created', body: code + ' · ' + c.title + ' for ' + client.name, href: '/content/' + c.id, key: 'content:created:' + c.id + ':' + Date.now() }, a.agencyId, a.id);
    await tx.contentStatusHistory.create({data:{contentId:c.id,actorId:a.id,previous:'',next:c.status,event:'content.created'}});
    await audit(tx,a,'content.created','content',String(c.id),{clientId:c.clientId,contentId:c.id,next:{title:c.title,status:c.status}});
