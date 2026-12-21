@@ -17,7 +17,6 @@ import {
   ShieldCheck,
   Building2,
   Gift,
-  CreditCard,
   Package,
 } from 'lucide-react';
 import MadOMediaLogo from './MadOMediaLogo';
@@ -348,39 +347,6 @@ export function InfluencerPublicIntakeForm({ initialMode }: InfluencerPublicInta
 
       {/* The Intake Form Card */}
       <div className={`max-w-xl w-full rounded-2xl border p-5 sm:p-7 shadow-xl backdrop-blur-xs relative ${isDark ? 'bg-[#12151d]/90 border-zinc-800/90' : 'bg-white border-stone-200'}`}>
-        {/* Form Mode Switcher (Commercial vs Barter) */}
-        <div className="grid grid-cols-2 p-1 rounded-xl bg-stone-100 dark:bg-zinc-900 border border-stone-200 dark:border-zinc-800 mb-5">
-          <button
-            type="button"
-            onClick={() => setCollabType('commercial')}
-            className={`py-2 px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-2 transition-all ${
-              collabType === 'commercial'
-                ? isDark
-                  ? 'bg-zinc-800 text-pink-400 shadow-xs border border-pink-500/30'
-                  : 'bg-white text-pink-700 shadow-xs border border-pink-200'
-                : 'text-stone-500 dark:text-zinc-400 hover:text-stone-800 dark:hover:text-zinc-200'
-            }`}
-          >
-            <CreditCard size={14} />
-            <span>Paid Campaign (Commercials)</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setCollabType('barter')}
-            className={`py-2 px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-2 transition-all ${
-              collabType === 'barter'
-                ? isDark
-                  ? 'bg-zinc-800 text-amber-400 shadow-xs border border-amber-500/30'
-                  : 'bg-white text-amber-700 shadow-xs border border-amber-200'
-                : 'text-stone-500 dark:text-zinc-400 hover:text-stone-800 dark:hover:text-zinc-200'
-            }`}
-          >
-            <Gift size={14} />
-            <span>Barter Collaboration</span>
-          </button>
-        </div>
-
         <form onSubmit={handleSubmit} className="space-y-4">
           {/* Section: Basic Details */}
           <div className={`border-b pb-3 mb-2 ${isDark ? 'border-zinc-800/60' : 'border-stone-200'}`}>
