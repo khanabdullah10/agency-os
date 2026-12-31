@@ -50,11 +50,26 @@ import {
   Unlock,
   Gift,
   CreditCard,
+  Mail,
+  Calendar,
+  MessageCircle,
+  History,
 } from 'lucide-react';
 import { api, useApp } from '@/lib/api';
 import { useTheme } from './ThemeProvider';
 import { toast } from 'sonner';
 import { COMMERCIAL_RANGES, formatInstagramUrl } from './influencer-intake';
+import {
+  CreatorRowContext,
+  InfluencerCalendarHubModal,
+  InfluencerDraftReminderModal,
+  InfluencerEmailModal,
+  InfluencerHistoryModal,
+  InfluencerOpsPayload,
+  InfluencerSchedule,
+  InfluencerScheduleModal,
+  normalizeInfluencerKey,
+} from './influencer-manager-hub';
 
 // Cell format interface
 interface CellFormat {
@@ -286,6 +301,104 @@ export function isInfluencerRole(actor: any): boolean {
   );
 }
 
+const BARTER_TAB_ID = 'tab_barter';
+const BARTER_TAB_NAME = 'Barter Collaboration';
+const PAID_TAB_ID = 'tab_paid';
+const PAID_TAB_NAME = 'Paid Collaboration';
+
+function isBarterTab(tab: SheetTab): boolean {
+  return tab.id === BARTER_TAB_ID || tab.name.toLowerCase().trim() === BARTER_TAB_NAME.toLowerCase();
+}
+
+function isPaidTab(tab: SheetTab): boolean {
+  return tab.id === PAID_TAB_ID || tab.name.toLowerCase().trim() === PAID_TAB_NAME.toLowerCase();
+}
+
+function isCollabTab(tab: SheetTab): boolean {
+  return isBarterTab(tab) || isPaidTab(tab);
+}
+
+function isBarterRow(row: Record<string, string>): boolean {
+  const status = (row['N'] || '').toLowerCase();
+  const reel = (row['L'] || '').toLowerCase().trim();
+  const story = (row['M'] || '').toLowerCase().trim();
+  const brand = (row['K'] || '').toLowerCase().trim();
+  return (
+    status.includes('barter') ||
+    reel === 'barter' ||
+    story === 'barter' ||
+    brand === BARTER_TAB_NAME.toLowerCase()
+  );
+}
+
+function buildCollabHeaderData(
+  cols: SheetColumn[],
+  headerBg: string,
+  headerColor: string
+): Record<string, CellFormat> {
+  const d: Record<string, CellFormat> = {};
+  cols.forEach((f) => {
+    d[`${f.col}1`] = {
+      v: f.label,
+      bold: true,
+      bg: headerBg,
+      color: headerColor,
+      align:
+        f.col === 'F' || f.col === 'G' || f.col === 'N'
+          ? ('center' as const)
+          : f.col === 'J' || f.col === 'L' || f.col === 'M'
+          ? ('right' as const)
+          : ('left' as const),
+    };
+  });
+  return d;
+}
+
+function ensureCollaborationTabs(wb: WorkbookData, cols: SheetColumn[]): WorkbookData {
+  if (!wb || !Array.isArray(wb.tabs) || wb.tabs.length === 0) return wb;
+  const mTab = wb.tabs.find((t) => t.id === 'tab_master' || t.name.includes('Master')) || wb.tabs[0];
+  const hasBarter = wb.tabs.some(isBarterTab);
+  const hasPaid = wb.tabs.some(isPaidTab);
+  if (hasBarter && hasPaid) return wb;
+
+  const nextTabs = [...wb.tabs];
+  const activeCols = wb.columns && wb.columns.length > 0 ? wb.columns : cols;
+  const baseWidths = mTab.colWidths || {
+    A: 160, B: 150, C: 130, D: 180, E: 130, F: 70, G: 90, H: 120, I: 220, J: 100, K: 150, L: 130, M: 130, N: 110,
+  };
+  let insertAt = nextTabs.indexOf(mTab) + 1;
+
+  if (!hasBarter) {
+    nextTabs.splice(insertAt, 0, {
+      id: BARTER_TAB_ID,
+      name: BARTER_TAB_NAME,
+      color: '#d97706',
+      rowCount: 50,
+      colCount: mTab.colCount || 20,
+      colWidths: { ...baseWidths },
+      data: buildCollabHeaderData(activeCols, '#fffbeb', '#b45309'),
+    });
+    insertAt++;
+  } else {
+    const bIdx = nextTabs.findIndex(isBarterTab);
+    if (bIdx >= insertAt) insertAt = bIdx + 1;
+  }
+
+  if (!hasPaid) {
+    nextTabs.splice(insertAt, 0, {
+      id: PAID_TAB_ID,
+      name: PAID_TAB_NAME,
+      color: '#be185d',
+      rowCount: 50,
+      colCount: mTab.colCount || 20,
+      colWidths: { ...baseWidths },
+      data: buildCollabHeaderData(activeCols, '#fdf2f8', '#be185d'),
+    });
+  }
+
+  return { ...wb, tabs: nextTabs };
+}
+
 export function InfluencerMarketingView() {
   const { actor } = useApp();
   const { isDark } = useTheme();
@@ -300,6 +413,28 @@ export function InfluencerMarketingView() {
       {
         id: 'tab_master',
         name: 'Master Influencers',
+        color: '#be185d',
+        rowCount: 50,
+        colCount: 20,
+        colWidths: {
+          A: 160, B: 150, C: 130, D: 180, E: 130, F: 70, G: 90, H: 120, I: 220, J: 100, K: 150, L: 130, M: 130, N: 110
+        },
+        data: {},
+      },
+      {
+        id: BARTER_TAB_ID,
+        name: BARTER_TAB_NAME,
+        color: '#d97706',
+        rowCount: 50,
+        colCount: 20,
+        colWidths: {
+          A: 160, B: 150, C: 130, D: 180, E: 130, F: 70, G: 90, H: 120, I: 220, J: 100, K: 150, L: 130, M: 130, N: 110
+        },
+        data: {},
+      },
+      {
+        id: PAID_TAB_ID,
+        name: PAID_TAB_NAME,
         color: '#be185d',
         rowCount: 50,
         colCount: 20,
@@ -389,6 +524,36 @@ export function InfluencerMarketingView() {
   const [intakeModalTab, setIntakeModalTab] = useState<'links' | 'quickAdd' | 'webhook'>('links');
   const [addBrandOpen, setAddBrandOpen] = useState(false);
   const [newBrandName, setNewBrandName] = useState('');
+  const [selectedShareBrand, setSelectedShareBrand] = useState('');
+
+  // Manager outreach, calendar, WhatsApp reminders & track history state
+  const [ops, setOps] = useState<InfluencerOpsPayload>({
+    schedules: [],
+    history: [],
+    emailConfigured: false,
+    whatsappConfigured: false,
+    managerDefaults: { id: '', name: '', email: '', whatsapp: '' },
+  });
+  const [managerModal, setManagerModal] = useState<{
+    kind: 'email' | 'schedule' | 'draft' | 'history' | 'hub';
+    creator?: CreatorRowContext;
+    schedule?: InfluencerSchedule | null;
+  } | null>(null);
+
+  const refreshOps = useCallback(async () => {
+    try {
+      const res = await api<any>('/influencers/ops');
+      if (res?.ok) {
+        setOps({
+          schedules: Array.isArray(res.schedules) ? res.schedules : [],
+          history: Array.isArray(res.history) ? res.history : [],
+          emailConfigured: Boolean(res.emailConfigured),
+          whatsappConfigured: Boolean(res.whatsappConfigured),
+          managerDefaults: res.managerDefaults || { id: '', name: '', email: '', whatsapp: '' },
+        });
+      }
+    } catch {}
+  }, []);
   const [deleteSheetOpen, setDeleteSheetOpen] = useState(false);
   const [sheetToDelete, setSheetToDelete] = useState<SheetTab | null>(null);
   const [clearBrandFromMaster, setClearBrandFromMaster] = useState(true);
@@ -467,22 +632,26 @@ export function InfluencerMarketingView() {
     return () => window.removeEventListener('keydown', handleEsc);
   }, [isFullscreen, isEditing]);
 
-  // Load workbook from backend
+  // Load workbook & manager ops from backend
   useEffect(() => {
     if (!hasAccess) return;
+    refreshOps();
     let mounted = true;
     setLoading(true);
 
     api<any>('/influencers/sheet')
       .then((res) => {
         if (!mounted || !res?.data?.tabs) return;
-        setWorkbook(res.data);
-        if (res.data.columns && Array.isArray(res.data.columns) && res.data.columns.length > 0) {
-          setColumns(res.data.columns);
-        } else if (res.data.tabs[0]?.columns && Array.isArray(res.data.tabs[0].columns) && res.data.tabs[0].columns.length > 0) {
-          setColumns(res.data.tabs[0].columns);
-        }
-        setHistory([res.data]);
+        const resolvedCols =
+          res.data.columns && Array.isArray(res.data.columns) && res.data.columns.length > 0
+            ? res.data.columns
+            : res.data.tabs[0]?.columns && Array.isArray(res.data.tabs[0].columns) && res.data.tabs[0].columns.length > 0
+            ? res.data.tabs[0].columns
+            : INFLUENCER_FIELDS;
+        const hydratedWb = ensureCollaborationTabs(res.data, resolvedCols);
+        setWorkbook(hydratedWb);
+        setColumns(resolvedCols);
+        setHistory([hydratedWb]);
         setHistoryIdx(0);
       })
       .catch((err) => {
@@ -642,28 +811,56 @@ export function InfluencerMarketingView() {
         if (b) brandSet.add(b);
       });
 
-      // Keep existing brand tabs and create missing ones
-      const existingBrandTabs = sourceWb.tabs.filter((t) => t.id !== mTab.id);
+      // Separate dedicated collaboration tabs from custom brand tabs
+      const existingBarterTab = sourceWb.tabs.find(isBarterTab);
+      const existingPaidTab = sourceWb.tabs.find(isPaidTab);
+      const existingBrandTabs = sourceWb.tabs.filter((t) => t.id !== mTab.id && !isCollabTab(t));
       const existingBrandNames = new Set(existingBrandTabs.map((t) => t.name.toLowerCase().trim()));
 
-      // Any brand present in Master data gets a tab
+      // Always keep Master, Barter Collaboration, and Paid Collaboration first
       const updatedTabs: SheetTab[] = [mTab];
 
-      // Helper to build sheet data for a brand
-      const buildBrandTab = (tabId: string, bName: string, rowsForBrand: Record<string, string>[]) => {
+      // Helper to build sheet data for a collaboration or brand tab
+      const buildBrandTab = (
+        tabId: string,
+        bName: string,
+        rowsForBrand: Record<string, string>[],
+        options?: { color?: string; headerBg?: string; headerColor?: string; isLocked?: boolean }
+      ): SheetTab => {
+        const hBg = options?.headerBg || '#fdf2f8';
+        const hColor = options?.headerColor || '#be185d';
         const data: Record<string, CellFormat> = {};
         activeCols.forEach((f) => {
-          data[`${f.col}1`] = mTab.data[`${f.col}1`] || {
-            v: f.label,
-            bold: true,
-            bg: '#fdf2f8',
-            color: '#be185d',
-            align: f.col === 'F' || f.col === 'G' || f.col === 'N' ? ('center' as const) : f.col === 'J' || f.col === 'L' || f.col === 'M' ? ('right' as const) : ('left' as const),
-          };
+          data[`${f.col}1`] = options?.headerBg
+            ? {
+                v: f.label,
+                bold: true,
+                bg: hBg,
+                color: hColor,
+                align:
+                  f.col === 'F' || f.col === 'G' || f.col === 'N'
+                    ? ('center' as const)
+                    : f.col === 'J' || f.col === 'L' || f.col === 'M'
+                    ? ('right' as const)
+                    : ('left' as const),
+              }
+            : mTab.data[`${f.col}1`] || {
+                v: f.label,
+                bold: true,
+                bg: hBg,
+                color: hColor,
+                align:
+                  f.col === 'F' || f.col === 'G' || f.col === 'N'
+                    ? ('center' as const)
+                    : f.col === 'J' || f.col === 'L' || f.col === 'M'
+                    ? ('right' as const)
+                    : ('left' as const),
+              };
         });
 
         rowsForBrand.forEach((item, idx) => {
           const r = idx + 2;
+          const rowIsBarter = isBarterRow(item);
           activeCols.forEach((f) => {
             const val = item[f.col] || '';
             const cellAlign: 'left' | 'center' | 'right' =
@@ -672,12 +869,33 @@ export function InfluencerMarketingView() {
                 : f.col === 'J' || f.col === 'L' || f.col === 'M'
                 ? 'right'
                 : 'left';
+            const statusBg =
+              val === 'Onboarded'
+                ? '#dcfce7'
+                : val === 'Shortlisted' || val.toLowerCase().includes('barter') || rowIsBarter
+                ? '#fef3c7'
+                : '#e0f2fe';
+            const statusColor =
+              val === 'Onboarded'
+                ? '#15803d'
+                : val === 'Shortlisted' || val.toLowerCase().includes('barter') || rowIsBarter
+                ? '#b45309'
+                : '#0369a1';
             data[`${f.col}${r}`] = {
               v: val,
               align: cellAlign,
               bold: f.col === 'K' || f.col === 'J' || f.col === 'N',
-              color: f.col === 'B' ? '#0284c7' : f.col === 'K' ? '#be185d' : undefined,
-              bg: f.col === 'N' ? (val === 'Onboarded' ? '#dcfce7' : val === 'Shortlisted' ? '#fef3c7' : '#e0f2fe') : undefined,
+              color:
+                f.col === 'B'
+                  ? '#0284c7'
+                  : f.col === 'K'
+                  ? rowIsBarter
+                    ? '#b45309'
+                    : '#be185d'
+                  : f.col === 'N'
+                  ? statusColor
+                  : undefined,
+              bg: f.col === 'N' ? statusBg : undefined,
             };
           });
         });
@@ -685,21 +903,40 @@ export function InfluencerMarketingView() {
         return {
           id: tabId,
           name: bName,
-          color: '#e1306c',
+          color: options?.color || '#e1306c',
           rowCount: Math.max(50, rowsForBrand.length + 10),
           colCount: Math.max(20, activeCols.length + 2),
           colWidths: mTab.colWidths,
           columns: activeCols,
+          isLocked: options?.isLocked,
           data,
         };
       };
 
-      // Populate existing brand tabs with updated rows
+      // Populate dedicated Barter Collaboration and Paid Collaboration sheets
+      updatedTabs.push(
+        buildBrandTab(
+          existingBarterTab?.id || BARTER_TAB_ID,
+          existingBarterTab?.name || BARTER_TAB_NAME,
+          masterRows.filter((r) => isBarterRow(r)),
+          { color: '#d97706', headerBg: '#fffbeb', headerColor: '#b45309', isLocked: existingBarterTab?.isLocked }
+        )
+      );
+      updatedTabs.push(
+        buildBrandTab(
+          existingPaidTab?.id || PAID_TAB_ID,
+          existingPaidTab?.name || PAID_TAB_NAME,
+          masterRows.filter((r) => !isBarterRow(r)),
+          { color: '#be185d', headerBg: '#fdf2f8', headerColor: '#be185d', isLocked: existingPaidTab?.isLocked }
+        )
+      );
+
+      // Populate existing custom brand tabs with updated rows
       existingBrandTabs.forEach((bTab) => {
         const rowsForThisBrand = masterRows.filter(
           (r) => (r['K'] || '').toLowerCase().trim() === bTab.name.toLowerCase().trim()
         );
-        updatedTabs.push(buildBrandTab(bTab.id, bTab.name, rowsForThisBrand));
+        updatedTabs.push(buildBrandTab(bTab.id, bTab.name, rowsForThisBrand, { color: bTab.color, isLocked: bTab.isLocked }));
       });
 
       // Respect deleted brands so they are not resurrected automatically
@@ -707,10 +944,17 @@ export function InfluencerMarketingView() {
         (sourceWb.deletedBrands || []).map((b) => b.toLowerCase().trim())
       );
 
-      // Add newly introduced brands that don't have a tab yet and were not deleted
+      // Reserved names that should not spawn duplicate custom brand tabs
+      const reservedNames = new Set([
+        BARTER_TAB_NAME.toLowerCase(),
+        PAID_TAB_NAME.toLowerCase(),
+        'general',
+      ]);
+
+      // Add newly introduced custom brands that don't have a tab yet and were not deleted
       brandSet.forEach((bName) => {
         const cleanName = bName.toLowerCase().trim();
-        if (deletedBrandsSet.has(cleanName)) return;
+        if (deletedBrandsSet.has(cleanName) || reservedNames.has(cleanName)) return;
         if (!existingBrandNames.has(cleanName)) {
           const rowsForThisBrand = masterRows.filter(
             (r) => (r['K'] || '').toLowerCase().trim() === cleanName
@@ -997,6 +1241,7 @@ export function InfluencerMarketingView() {
             ? updates.v
             : currentTab.data[`B${rowInBrand}`]?.v;
 
+        const currentIsCollab = isCollabTab(currentTab);
         const updatedMasterData = { ...masterTab.data };
         let foundMasterRow = -1;
         for (let r = 2; r <= masterTab.rowCount; r++) {
@@ -1005,7 +1250,7 @@ export function InfluencerMarketingView() {
           const mBrand = masterTab.data[`K${r}`]?.v;
           if (
             ((nameInBrand && mName === nameInBrand) || (instaInBrand && mInsta === instaInBrand)) &&
-            mBrand === brandName
+            (currentIsCollab || mBrand === brandName)
           ) {
             foundMasterRow = r;
             break;
@@ -1062,7 +1307,8 @@ export function InfluencerMarketingView() {
         importOpen ||
         intakeSyncOpen ||
         rangeFilterOpen ||
-        deleteSheetOpen
+        deleteSheetOpen ||
+        Boolean(managerModal)
       ) {
         return;
       }
@@ -1179,6 +1425,7 @@ export function InfluencerMarketingView() {
       intakeSyncOpen,
       rangeFilterOpen,
       deleteSheetOpen,
+      managerModal,
     ]
   );
 
@@ -1194,7 +1441,13 @@ export function InfluencerMarketingView() {
     }
 
     const isBrandTab = currentTab.id !== masterTab.id;
+    const onBarterTab = isBarterTab(currentTab);
+    const onPaidTab = isPaidTab(currentTab);
     const prefillBrand = isBrandTab ? currentTab.name : '';
+    const brandColor = onBarterTab ? '#b45309' : '#be185d';
+    const statusCell = onBarterTab
+      ? { v: 'Barter Collab', align: 'center' as const, bold: true, bg: '#fef3c7', color: '#b45309' }
+      : { v: onPaidTab ? 'New Intake' : 'New', align: 'center' as const, bold: true, bg: '#e0f2fe', color: '#0369a1' };
 
     const newTab: SheetTab = {
       ...currentTab,
@@ -1202,8 +1455,14 @@ export function InfluencerMarketingView() {
       data: {
         ...currentTab.data,
         [`A${nextRow}`]: { v: '' },
-        [`K${nextRow}`]: prefillBrand ? { v: prefillBrand, bold: true, color: '#be185d' } : { v: '' },
-        [`N${nextRow}`]: { v: 'New', align: 'center' as const, bold: true, bg: '#e0f2fe', color: '#0369a1' },
+        [`K${nextRow}`]: prefillBrand ? { v: prefillBrand, bold: true, color: brandColor } : { v: '' },
+        ...(onBarterTab
+          ? {
+              [`L${nextRow}`]: { v: 'Barter', align: 'right' as const },
+              [`M${nextRow}`]: { v: 'Barter', align: 'right' as const },
+            }
+          : {}),
+        [`N${nextRow}`]: statusCell,
       },
     };
 
@@ -1219,8 +1478,14 @@ export function InfluencerMarketingView() {
         data: {
           ...masterTab.data,
           [`A${mNextRow}`]: { v: '' },
-          [`K${mNextRow}`]: { v: prefillBrand, bold: true, color: '#be185d' },
-          [`N${mNextRow}`]: { v: 'New', align: 'center' as const, bold: true, bg: '#e0f2fe', color: '#0369a1' },
+          [`K${mNextRow}`]: { v: prefillBrand, bold: true, color: brandColor },
+          ...(onBarterTab
+            ? {
+                [`L${mNextRow}`]: { v: 'Barter', align: 'right' as const },
+                [`M${mNextRow}`]: { v: 'Barter', align: 'right' as const },
+              }
+            : {}),
+          [`N${mNextRow}`]: statusCell,
         },
       };
 
@@ -1446,9 +1711,21 @@ export function InfluencerMarketingView() {
       return;
     }
 
+    const reservedNames = new Set([
+      'master influencers',
+      BARTER_TAB_NAME.toLowerCase(),
+      PAID_TAB_NAME.toLowerCase(),
+      'general',
+    ]);
+    if (reservedNames.has(trimmed.toLowerCase())) {
+      toast.error(`"${trimmed}" is a reserved sheet name. Please choose a brand or client name.`);
+      return;
+    }
+
     const existing = workbook.tabs.find((t) => t.name.toLowerCase().trim() === trimmed.toLowerCase());
     if (existing) {
       setWorkbook((p) => ({ ...p, activeTab: existing.id }));
+      setSelectedShareBrand(existing.name);
       setAddBrandOpen(false);
       setNewBrandName('');
       toast.info(`Switched to existing sheet for ${trimmed}`);
@@ -1496,9 +1773,21 @@ export function InfluencerMarketingView() {
     };
 
     pushState(nextWb);
+    handleSave(nextWb);
+    setSelectedShareBrand(trimmed);
     setAddBrandOpen(false);
     setNewBrandName('');
-    toast.success(`Created separated sheet for ${trimmed}`);
+    toast.success(`Created brand sheet for ${trimmed}`, {
+      description: 'Share Paid or Barter intake links for this brand.',
+      action: {
+        label: 'Share Links',
+        onClick: () => {
+          setIntakeModalTab('links');
+          setSelectedShareBrand(trimmed);
+          setIntakeSyncOpen(true);
+        },
+      },
+    });
   };
 
   // Delete a brand sheet tab
@@ -1510,6 +1799,11 @@ export function InfluencerMarketingView() {
 
     const targetTab = workbook.tabs.find((t) => t.id === tabId);
     if (!targetTab) return;
+
+    if (isCollabTab(targetTab)) {
+      toast.error(`Cannot delete the ${targetTab.name} sheet`);
+      return;
+    }
 
     const brandName = targetTab.name.trim();
 
@@ -1738,6 +2032,12 @@ export function InfluencerMarketingView() {
       ? formatInstagramUrl(trimmedInsta)
       : (trimmedInsta.startsWith('@') ? trimmedInsta : `@${trimmedInsta}`);
 
+    const isBarterQuick =
+      quickCreator.reel.toLowerCase().trim() === 'barter' ||
+      quickCreator.story.toLowerCase().trim() === 'barter' ||
+      isBarterTab(currentTab);
+    const defaultCollabSheet = isBarterQuick ? BARTER_TAB_NAME : PAID_TAB_NAME;
+
     const payload = {
       name: quickCreator.name.trim(),
       instaId: finalInsta,
@@ -1749,10 +2049,12 @@ export function InfluencerMarketingView() {
       city: quickCreator.city.trim(),
       address: quickCreator.address.trim(),
       followers: quickCreator.followers.trim(),
-      brand: quickCreator.brand.trim() || (currentTab.id !== masterTab.id ? currentTab.name : 'General'),
-      reel: quickCreator.reel.trim(),
-      story: quickCreator.story.trim(),
-      status: quickCreator.reel === 'Barter' || quickCreator.story === 'Barter' ? 'Barter Collab' : 'New Intake',
+      brand: quickCreator.brand.trim() || (currentTab.id !== masterTab.id ? currentTab.name : defaultCollabSheet),
+      reel: isBarterQuick && !quickCreator.reel.trim() ? 'Barter' : quickCreator.reel.trim(),
+      story: isBarterQuick && !quickCreator.story.trim() ? 'Barter' : quickCreator.story.trim(),
+      collaborationType: isBarterQuick ? 'Barter' : 'Commercial',
+      isBarter: isBarterQuick,
+      status: isBarterQuick ? 'Barter Collab' : 'New Intake',
     };
 
     try {
@@ -1764,7 +2066,7 @@ export function InfluencerMarketingView() {
       // Reload workbook
       const res = await api<any>('/influencers/sheet');
       if (res?.data?.tabs) {
-        setWorkbook(res.data);
+        setWorkbook(ensureCollaborationTabs(res.data, columns));
       }
       setIntakeSyncOpen(false);
       setQuickCreator({
@@ -1909,9 +2211,90 @@ export function InfluencerMarketingView() {
     return count;
   }, [currentTab, columns, searchQuery, activeFilterCount, rangeFilters, activeRowCount]);
 
-  const brandTabsCount = useMemo(() => {
-    return workbook.tabs.filter((t) => t.id !== masterTab.id).length;
+  const selectedCreatorCtx: CreatorRowContext | null = useMemo(() => {
+    if (!selectedRow || selectedRow < 2) return null;
+    const name = String(currentTab.data[`A${selectedRow}`]?.v || '').trim();
+    const instaId = String(currentTab.data[`B${selectedRow}`]?.v || '').trim();
+    if (!name && !instaId) return null;
+    const phone = String(currentTab.data[`C${selectedRow}`]?.v || '').trim();
+    const email = String(currentTab.data[`D${selectedRow}`]?.v || '').trim();
+    const brand = String(currentTab.data[`K${selectedRow}`]?.v || '').trim() || (currentTab.id !== masterTab.id ? currentTab.name : '');
+    const reel = String(currentTab.data[`L${selectedRow}`]?.v || '').trim();
+    const story = String(currentTab.data[`M${selectedRow}`]?.v || '').trim();
+    const status = String(currentTab.data[`N${selectedRow}`]?.v || '').trim();
+    const isBarter =
+      isBarterTab(currentTab) ||
+      status.toLowerCase().includes('barter') ||
+      reel.toLowerCase() === 'barter' ||
+      story.toLowerCase() === 'barter' ||
+      brand.toLowerCase() === BARTER_TAB_NAME.toLowerCase();
+    return {
+      row: selectedRow,
+      name,
+      instaId,
+      phone,
+      email,
+      brand,
+      reel,
+      story,
+      status,
+      collaborationType: isBarter ? 'Barter' : 'Paid',
+    };
+  }, [selectedRow, currentTab, masterTab]);
+
+  const selectedCreatorKey = useMemo(() => {
+    if (!selectedCreatorCtx) return '';
+    return normalizeInfluencerKey(
+      selectedCreatorCtx.instaId,
+      selectedCreatorCtx.name,
+      selectedCreatorCtx.email
+    );
+  }, [selectedCreatorCtx]);
+
+  const selectedCreatorHistoryCount = useMemo(() => {
+    if (!selectedCreatorKey) return 0;
+    return ops.history.filter((h) => h.influencerKey === selectedCreatorKey).length;
+  }, [ops.history, selectedCreatorKey]);
+
+  const selectedCreatorSchedule = useMemo(() => {
+    if (!selectedCreatorKey) return null;
+    return ops.schedules.find((s) => s.influencerKey === selectedCreatorKey && s.status !== 'CANCELLED') || null;
+  }, [ops.schedules, selectedCreatorKey]);
+
+  const upcomingSchedulesCount = useMemo(() => {
+    return ops.schedules.filter((s) => s.status === 'SCHEDULED' || s.status === 'DRAFT_REMINDED').length;
+  }, [ops.schedules]);
+
+  const customBrandTabs = useMemo(() => {
+    return workbook.tabs.filter((t) => t.id !== masterTab.id && !isCollabTab(t));
   }, [workbook, masterTab]);
+
+  const brandTabsCount = customBrandTabs.length;
+
+  const activeShareBrand = useMemo(() => {
+    if (selectedShareBrand && customBrandTabs.some((t) => t.name === selectedShareBrand)) {
+      return selectedShareBrand;
+    }
+    if (currentTab.id !== masterTab.id && !isCollabTab(currentTab)) {
+      return currentTab.name;
+    }
+    return customBrandTabs[0]?.name || '';
+  }, [selectedShareBrand, customBrandTabs, currentTab, masterTab]);
+
+  const openShareLinksModal = useCallback(
+    (brandName?: string) => {
+      setIntakeModalTab('links');
+      if (brandName) {
+        setSelectedShareBrand(brandName);
+      } else if (currentTab.id !== masterTab.id && !isCollabTab(currentTab)) {
+        setSelectedShareBrand(currentTab.name);
+      } else if (customBrandTabs.length > 0 && !selectedShareBrand) {
+        setSelectedShareBrand(customBrandTabs[0].name);
+      }
+      setIntakeSyncOpen(true);
+    },
+    [currentTab, masterTab, customBrandTabs, selectedShareBrand]
+  );
 
   return (
     <div
@@ -1968,9 +2351,31 @@ export function InfluencerMarketingView() {
 
         {/* Action Buttons */}
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          {/* Calendar, Reminders & Track History Hub Button */}
+          <button
+            onClick={() => {
+              refreshOps();
+              setManagerModal({ kind: 'hub' });
+            }}
+            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-all shadow-xs cursor-pointer ${
+              isDark
+                ? 'bg-sky-600/15 hover:bg-sky-600/25 border-sky-500/35 text-sky-300'
+                : 'bg-sky-50 hover:bg-sky-100 border-sky-300 text-sky-700'
+            }`}
+            title="Influencer Calendar, 1d/6h Reminders, WhatsApp Draft Alerts & Track History"
+          >
+            <Calendar size={13} className={isDark ? 'text-sky-400' : 'text-sky-600'} />
+            <span className="hidden sm:inline">Calendar &amp; Tracking</span>
+            {upcomingSchedulesCount > 0 && (
+              <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold leading-none ${isDark ? 'bg-sky-500/30 text-sky-200' : 'bg-sky-200 text-sky-900'}`}>
+                {upcomingSchedulesCount}
+              </span>
+            )}
+          </button>
+
           {/* Intake & Google Form Sync Button */}
           <button
-            onClick={() => setIntakeSyncOpen(true)}
+            onClick={() => openShareLinksModal()}
             className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-all shadow-xs ${
               isDark
                 ? 'bg-gradient-to-r from-pink-600/15 to-rose-600/15 hover:from-pink-600/25 hover:to-rose-600/25 border-pink-500/35 text-pink-300'
@@ -2515,13 +2920,21 @@ export function InfluencerMarketingView() {
             >
               {workbook.tabs.map((tab) => {
                 const cleanName = tab.name.replace(/^(?:🌟|📁)\s*/u, '');
+                const prefix =
+                  tab.id === masterTab.id
+                    ? '🌟 '
+                    : isBarterTab(tab)
+                    ? '🎁 '
+                    : isPaidTab(tab)
+                    ? '💳 '
+                    : '📁 ';
                 return (
                   <option
                     key={tab.id}
                     value={tab.id}
                     className={isDark ? 'bg-[#141720] text-zinc-100' : 'bg-white text-stone-900'}
                   >
-                    {tab.id === masterTab.id ? '🌟 ' : '📁 '}{cleanName}
+                    {prefix}{cleanName}
                   </option>
                 );
               })}
@@ -2545,8 +2958,22 @@ export function InfluencerMarketingView() {
             <span className="hidden sm:inline">Brand</span>
           </button>
 
-          {currentTab.id !== masterTab.id && (
+          {currentTab.id !== masterTab.id && !isCollabTab(currentTab) && (
             <>
+              <div className={`h-3.5 w-px mx-0.5 ${isDark ? 'bg-zinc-800' : 'bg-stone-300'}`} />
+              <button
+                type="button"
+                onClick={() => openShareLinksModal(currentTab.name)}
+                className={`flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                  isDark
+                    ? 'text-pink-300 hover:bg-pink-500/15'
+                    : 'text-pink-700 hover:bg-pink-50'
+                }`}
+                title={`Share Paid & Barter intake forms for "${currentTab.name}"`}
+              >
+                <FormInput size={12} />
+                <span className="hidden md:inline">Share Forms</span>
+              </button>
               <div className={`h-3.5 w-px mx-0.5 ${isDark ? 'bg-zinc-800' : 'bg-stone-300'}`} />
               <button
                 type="button"
@@ -2813,6 +3240,78 @@ export function InfluencerMarketingView() {
           </button>
         )}
       </div>
+
+      {/* 3b. SELECTED CREATOR MANAGER ACTIONS BAR */}
+      {selectedCreatorCtx && (
+        <div
+          className={`px-3 py-1.5 border-b shrink-0 flex items-center justify-between gap-2 flex-wrap ${
+            isDark ? 'bg-[#121622] border-zinc-800/90' : 'bg-pink-50/50 border-pink-200/70'
+          }`}
+        >
+          <div className="flex items-center gap-2 min-w-0 text-[11px]">
+            <span className={`px-1.5 py-0.5 rounded font-mono font-bold text-[10px] shrink-0 ${isDark ? 'bg-pink-500/20 text-pink-300' : 'bg-pink-100 text-pink-700'}`}>
+              #{selectedCreatorCtx.row}
+            </span>
+            <strong className="truncate font-bold">{selectedCreatorCtx.name || selectedCreatorCtx.instaId}</strong>
+            {selectedCreatorCtx.brand && (
+              <span className={`hidden sm:inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-semibold ${selectedCreatorCtx.collaborationType === 'Barter' ? (isDark ? 'bg-amber-500/15 text-amber-300' : 'bg-amber-100 text-amber-800') : (isDark ? 'bg-pink-500/15 text-pink-300' : 'bg-pink-100 text-pink-700')}`}>
+                {selectedCreatorCtx.brand}
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <button
+              type="button"
+              onClick={() => setManagerModal({ kind: 'email', creator: selectedCreatorCtx, schedule: selectedCreatorSchedule })}
+              className={`px-2 py-1 rounded-md text-[11px] font-semibold border flex items-center gap-1 transition-colors cursor-pointer ${
+                isDark ? 'border-pink-500/35 bg-pink-500/10 hover:bg-pink-500/20 text-pink-300' : 'border-pink-300 bg-white hover:bg-pink-50 text-pink-700'
+              }`}
+              title="Send editable email with Terms & Conditions"
+            >
+              <Mail size={11} />
+              <span>Mail T&amp;C</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setManagerModal({ kind: 'schedule', creator: selectedCreatorCtx })}
+              className={`px-2 py-1 rounded-md text-[11px] font-semibold border flex items-center gap-1 transition-colors cursor-pointer ${
+                isDark ? 'border-sky-500/35 bg-sky-500/10 hover:bg-sky-500/20 text-sky-300' : 'border-sky-300 bg-white hover:bg-sky-50 text-sky-700'
+              }`}
+              title="Schedule on Influencer Calendar (auto 1-day & 6-hour reminders)"
+            >
+              <Calendar size={11} />
+              <span>Schedule</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setManagerModal({ kind: 'draft', creator: selectedCreatorCtx, schedule: selectedCreatorSchedule })}
+              className={`px-2 py-1 rounded-md text-[11px] font-semibold border flex items-center gap-1 transition-colors cursor-pointer ${
+                isDark ? 'border-amber-500/35 bg-amber-500/10 hover:bg-amber-500/20 text-amber-300' : 'border-amber-300 bg-white hover:bg-amber-50 text-amber-700'
+              }`}
+              title="Send post-deliverable draft reminder & manager WhatsApp alert"
+            >
+              <MessageCircle size={11} />
+              <span>Draft Reminder</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setManagerModal({ kind: 'history', creator: selectedCreatorCtx })}
+              className={`px-2 py-1 rounded-md text-[11px] font-semibold border flex items-center gap-1 transition-colors cursor-pointer ${
+                isDark ? 'border-violet-500/35 bg-violet-500/10 hover:bg-violet-500/20 text-violet-300' : 'border-violet-300 bg-white hover:bg-violet-50 text-violet-700'
+              }`}
+              title="View & log track history (brand visits, deliverables, payments)"
+            >
+              <History size={11} />
+              <span>History</span>
+              {selectedCreatorHistoryCount > 0 && (
+                <span className={`px-1 rounded-full text-[9px] font-bold ${isDark ? 'bg-violet-500/30 text-violet-200' : 'bg-violet-200 text-violet-900'}`}>
+                  {selectedCreatorHistoryCount}
+                </span>
+              )}
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* 4. SPREADSHEET GRID */}
       <div
@@ -3137,12 +3636,19 @@ export function InfluencerMarketingView() {
           {workbook.tabs.map((tab) => {
             const isActive = tab.id === workbook.activeTab;
             const isMaster = tab.id === masterTab.id;
+            const tabIsBarter = isBarterTab(tab);
+            const tabIsPaid = isPaidTab(tab);
+            const isProtected = isMaster || tabIsBarter || tabIsPaid;
             return (
               <div
                 key={tab.id}
                 className={`group flex items-center rounded text-xs transition-all shrink-0 border ${
                   isActive
-                    ? isDark
+                    ? tabIsBarter
+                      ? isDark
+                        ? 'bg-zinc-900 border-amber-500 text-amber-400 shadow-xs'
+                        : 'bg-white border-amber-500 text-amber-700 shadow-xs font-bold'
+                      : isDark
                       ? 'bg-zinc-900 border-pink-500 text-pink-400 shadow-xs'
                       : 'bg-white border-pink-500 text-pink-700 shadow-xs font-bold'
                     : isDark
@@ -3156,6 +3662,10 @@ export function InfluencerMarketingView() {
                 >
                   {isMaster ? (
                     <Sparkles size={12} className="text-pink-500 shrink-0" />
+                  ) : tabIsBarter ? (
+                    <Gift size={12} className="text-amber-500 shrink-0" />
+                  ) : tabIsPaid ? (
+                    <CreditCard size={12} className="text-pink-500 shrink-0" />
                   ) : (
                     <Building2 size={12} className={`shrink-0 ${isDark ? 'text-zinc-400' : 'text-stone-500'}`} />
                   )}
@@ -3166,7 +3676,7 @@ export function InfluencerMarketingView() {
                     </span>
                   )}
                 </button>
-                {!isMaster && (
+                {!isProtected && (
                   <button
                     onClick={(e) => {
                       e.stopPropagation();
@@ -3540,6 +4050,180 @@ export function InfluencerMarketingView() {
                       </button>
                     </div>
                   </div>
+
+                  {/* Option 3: Brand (Client) Specific Paid & Barter Intake Forms */}
+                  <div
+                    className={`p-3.5 rounded-xl border space-y-3 ${
+                      isDark ? 'border-sky-500/30 bg-sky-500/5' : 'border-sky-200 bg-sky-50/60'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <strong className={`text-xs flex items-center gap-1.5 font-bold ${isDark ? 'text-sky-400' : 'text-sky-700'}`}>
+                        <Building2 size={14} /> 3. Brand (Client) Specific Intake Forms
+                      </strong>
+                      <span
+                        className={`text-[10px] px-1.5 py-0.5 rounded font-semibold ${
+                          isDark ? 'bg-sky-500/20 text-sky-300' : 'bg-sky-100 text-sky-700'
+                        }`}
+                      >
+                        Brand Sheet + Paid / Barter
+                      </span>
+                    </div>
+                    <p className={`text-[11px] leading-relaxed ${isDark ? 'text-zinc-400' : 'text-stone-600'}`}>
+                      Submissions automatically land in the selected <strong>Brand (Client)</strong> sheet <em>and</em> the respective <strong>Paid Collaboration</strong> or <strong>Barter Collaboration</strong> sheet (plus Master Influencers).
+                    </p>
+
+                    {customBrandTabs.length > 0 ? (
+                      <div className="space-y-2.5">
+                        <div className="flex items-center gap-2">
+                          <select
+                            value={activeShareBrand}
+                            onChange={(e) => setSelectedShareBrand(e.target.value)}
+                            aria-label="Select brand sheet for intake links"
+                            className={`grow px-2.5 py-1.5 rounded-lg border text-xs font-semibold outline-hidden cursor-pointer ${
+                              isDark ? 'border-zinc-700 bg-zinc-900 text-zinc-100' : 'border-stone-300 bg-white text-stone-900'
+                            }`}
+                          >
+                            {customBrandTabs.map((t) => (
+                              <option key={t.id} value={t.name}>
+                                {t.name}
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIntakeSyncOpen(false);
+                              setAddBrandOpen(true);
+                            }}
+                            className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold shrink-0 flex items-center gap-1 cursor-pointer ${
+                              isDark
+                                ? 'border-zinc-700 bg-zinc-800 hover:bg-zinc-700 text-zinc-200'
+                                : 'border-stone-300 bg-white hover:bg-stone-100 text-stone-700'
+                            }`}
+                          >
+                            <Plus size={12} />
+                            <span>New Brand</span>
+                          </button>
+                        </div>
+
+                        {activeShareBrand && (() => {
+                          const encodedBrand = encodeURIComponent(activeShareBrand);
+                          const paidPath = `/influencer-intake?brand=${encodedBrand}`;
+                          const barterPath = `/influencer-barter?brand=${encodedBrand}`;
+                          const origin = typeof window !== 'undefined' ? window.location.origin : '';
+                          return (
+                            <div className="space-y-2 pt-0.5">
+                              {/* Brand Paid Link */}
+                              <div className="space-y-1">
+                                <div className="flex items-center justify-between text-[11px]">
+                                  <span className={`font-semibold flex items-center gap-1 ${isDark ? 'text-pink-400' : 'text-pink-700'}`}>
+                                    <CreditCard size={11} /> Paid Collaboration — {activeShareBrand}
+                                  </span>
+                                  <span className="text-[10px] text-zinc-500">→ {activeShareBrand} + Paid Collaboration</span>
+                                </div>
+                                <div className="flex items-center gap-2">
+                                  <input
+                                    type="text"
+                                    readOnly
+                                    value={`${origin}${paidPath}`}
+                                    className={`grow px-2.5 py-1.5 rounded-lg border font-mono text-[11px] ${
+                                      isDark ? 'border-zinc-700 bg-zinc-900 text-pink-300' : 'border-stone-300 bg-white text-pink-700'
+                                    }`}
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (typeof window !== 'undefined') {
+                                        navigator.clipboard.writeText(`${origin}${paidPath}`);
+                                        toast.success(`Copied Paid intake link for ${activeShareBrand}`);
+                                      }
+                                    }}
+                                    className="px-3 py-1.5 rounded-lg bg-pink-600 hover:bg-pink-500 text-white font-bold text-xs shrink-0 flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <Copy size={12} />
+                                    <span>Copy</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => window.open(paidPath, '_blank')}
+                                    className={`px-2.5 py-1.5 rounded-lg text-xs shrink-0 transition-colors cursor-pointer ${
+                                      isDark
+                                        ? 'bg-zinc-800 hover:bg-zinc-700 text-zinc-200'
+                                        : 'bg-stone-100 hover:bg-stone-200 text-stone-700 border border-stone-300'
+                                    }`}
+                                    title="Open in new tab"
+                                  >
+                                    <ExternalLink size={12} />
+                                  </button>
+                                </div>
+                              </div>
+
+                              {/* Brand Barter Link */}
+                              <div className="space-y-1">
+                                <div className="flex items-center justify-between text-[11px]">
+                                  <span className={`font-semibold flex items-center gap-1 ${isDark ? 'text-amber-400' : 'text-amber-700'}`}>
+                                    <Gift size={11} /> Barter Collaboration — {activeShareBrand}
+                                  </span>
+                                  <span className="text-[10px] text-zinc-500">→ {activeShareBrand} + Barter Collaboration</span>
+                                </div>
+                                <div className="flex items-center gap-2">
+                                  <input
+                                    type="text"
+                                    readOnly
+                                    value={`${origin}${barterPath}`}
+                                    className={`grow px-2.5 py-1.5 rounded-lg border font-mono text-[11px] ${
+                                      isDark ? 'border-zinc-700 bg-zinc-900 text-amber-300' : 'border-stone-300 bg-white text-amber-700'
+                                    }`}
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (typeof window !== 'undefined') {
+                                        navigator.clipboard.writeText(`${origin}${barterPath}`);
+                                        toast.success(`Copied Barter intake link for ${activeShareBrand}`);
+                                      }
+                                    }}
+                                    className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-bold text-xs shrink-0 flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <Copy size={12} />
+                                    <span>Copy</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => window.open(barterPath, '_blank')}
+                                    className={`px-2.5 py-1.5 rounded-lg text-xs shrink-0 transition-colors cursor-pointer ${
+                                      isDark
+                                        ? 'bg-zinc-800 hover:bg-zinc-700 text-zinc-200'
+                                        : 'bg-stone-100 hover:bg-stone-200 text-stone-700 border border-stone-300'
+                                    }`}
+                                    title="Open in new tab"
+                                  >
+                                    <ExternalLink size={12} />
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })()}
+                      </div>
+                    ) : (
+                      <div className={`flex items-center justify-between gap-2 p-2.5 rounded-lg border border-dashed ${isDark ? 'border-zinc-700 bg-zinc-900/40' : 'border-stone-300 bg-white'}`}>
+                        <span className="text-[11px] text-zinc-500">No brand (client) sheets created yet.</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIntakeSyncOpen(false);
+                            setAddBrandOpen(true);
+                          }}
+                          className="px-2.5 py-1 rounded-md bg-pink-600 hover:bg-pink-500 text-white text-[11px] font-semibold flex items-center gap-1 cursor-pointer shrink-0"
+                        >
+                          <Plus size={12} />
+                          <span>Create Brand Sheet</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 </div>
               )}
 
@@ -3606,7 +4290,7 @@ export function InfluencerMarketingView() {
                       />
                       <datalist id="quick-brand-sheets">
                         {workbook.tabs
-                          .filter((t) => t.id !== masterTab.id && !t.name.toLowerCase().includes('master'))
+                          .filter((t) => t.id !== masterTab.id && !isCollabTab(t) && !t.name.toLowerCase().includes('master'))
                           .map((t) => (
                             <option key={t.id} value={t.name} />
                           ))}
@@ -3914,7 +4598,7 @@ export function InfluencerMarketingView() {
 
             <div className="py-4 space-y-3 text-xs">
               <p className={`text-[11px] leading-relaxed ${isDark ? 'text-zinc-400' : 'text-stone-600'}`}>
-                Create a separated tab for this brand. Influencers added to this brand sheet will automatically sync with the Master Influencer sheet.
+                Create a separated tab for this brand (client). You can then share dedicated Paid & Barter intake form links so submissions land in this brand sheet and the respective Paid or Barter Collaboration sheet.
               </p>
               <div>
                 <label className={`block font-semibold mb-1 ${isDark ? 'text-zinc-400' : 'text-stone-600'}`}>
@@ -4617,6 +5301,59 @@ export function InfluencerMarketingView() {
             </div>
           </div>
         </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* MANAGER OUTREACH, CALENDAR, WHATSAPP REMINDERS & TRACK HISTORY MODALS */}
+      {/* ========================================================================= */}
+      {managerModal?.kind === 'hub' && (
+        <InfluencerCalendarHubModal
+          isDark={isDark}
+          ops={ops}
+          onClose={() => setManagerModal(null)}
+          onRefresh={refreshOps}
+          onOpenEmail={(creator, schedule) => setManagerModal({ kind: 'email', creator, schedule })}
+          onOpenDraftReminder={(creator, schedule) => setManagerModal({ kind: 'draft', creator, schedule })}
+          onOpenHistory={(creator) => setManagerModal({ kind: 'history', creator })}
+        />
+      )}
+      {managerModal?.kind === 'email' && managerModal.creator && (
+        <InfluencerEmailModal
+          isDark={isDark}
+          creator={managerModal.creator}
+          schedule={managerModal.schedule}
+          ops={ops}
+          onClose={() => setManagerModal(null)}
+          onSuccess={refreshOps}
+        />
+      )}
+      {managerModal?.kind === 'schedule' && managerModal.creator && (
+        <InfluencerScheduleModal
+          isDark={isDark}
+          creator={managerModal.creator}
+          ops={ops}
+          onClose={() => setManagerModal(null)}
+          onSuccess={() => refreshOps()}
+        />
+      )}
+      {managerModal?.kind === 'draft' && managerModal.creator && (
+        <InfluencerDraftReminderModal
+          isDark={isDark}
+          creator={managerModal.creator}
+          schedule={managerModal.schedule}
+          ops={ops}
+          onClose={() => setManagerModal(null)}
+          onSuccess={refreshOps}
+        />
+      )}
+      {managerModal?.kind === 'history' && managerModal.creator && (
+        <InfluencerHistoryModal
+          isDark={isDark}
+          creator={managerModal.creator}
+          ops={ops}
+          onClose={() => setManagerModal(null)}
+          onSuccess={refreshOps}
+        />
       )}
     </div>
   );

@@ -2,6 +2,8 @@ import { Controller, Injectable, Module, OnModuleDestroy, OnModuleInit, Post, Re
 import { Database } from '../core/database';
 import { Public, secureEqual } from '../core/security';
 import { NotificationsService } from '../notifications/notifications.module';
+import { InfluencersModule } from '../influencers/influencers.module';
+import { InfluencersOpsService } from '../influencers/influencers-ops.service';
 
 @Injectable()
 export class JobsService implements OnModuleInit, OnModuleDestroy {
@@ -9,13 +11,15 @@ export class JobsService implements OnModuleInit, OnModuleDestroy {
 
   constructor(
     private db: Database,
-    private notices: NotificationsService
+    private notices: NotificationsService,
+    private influencerOps: InfluencersOpsService
   ) {}
 
   onModuleInit() {
-    // Check every 60 seconds so the 10:15 AM reminder triggers automatically in all environments
+    // Check every 60 seconds so attendance & influencer reminders trigger automatically in all environments
     this.intervalTimer = setInterval(() => {
       this.checkDailyAttendanceReminders().catch(() => {});
+      this.influencerOps.checkScheduledReminders().catch(() => {});
     }, 60000);
   }
 
@@ -137,7 +141,8 @@ export class JobsController {
  constructor(
    private db: Database,
    private notices: NotificationsService,
-   private jobsService: JobsService
+   private jobsService: JobsService,
+   private influencerOps: InfluencersOpsService
  ) {}
 
  @Public() @Post('run')
@@ -178,6 +183,9 @@ export class JobsController {
    // 10:15 AM Sarcastic Attendance Reminders
    const attendanceReminded = await this.jobsService.checkDailyAttendanceReminders();
 
+   // Influencer 1-day before, 6-hour before & draft due reminders
+   const influencerReminders = await this.influencerOps.checkScheduledReminders();
+
    const cutoff90 = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);
    const oldAttendanceCount = await this.db.attendance.count({ where: { checkInAt: { lt: cutoff90 } } });
    if (oldAttendanceCount > 0) {
@@ -201,7 +209,7 @@ export class JobsController {
     }
    }
    const delivery = await this.notices.dispatch();
-   return { ok: true, overdue: tasks.length, reminders: due.length, attendanceReminded, attendanceArchive: oldAttendanceCount, ...delivery };
+   return { ok: true, overdue: tasks.length, reminders: due.length, attendanceReminded, influencerReminders, attendanceArchive: oldAttendanceCount, ...delivery };
   } finally {
     await this.db.jobLease.update({ where: { key: lease }, data: { lockedUntil: new Date(0) } });
   }
@@ -209,6 +217,7 @@ export class JobsController {
 }
 
 @Module({
+  imports: [InfluencersModule],
   controllers: [JobsController],
   providers: [JobsService],
   exports: [JobsService]
