@@ -355,7 +355,7 @@ export function InfluencerEmailModal({
       } else {
         setFallbackMailto(res?.mailtoUrl || null);
         toast.info('Email logged in track history', {
-          description: 'RESEND_API_KEY is not configured — click "Open in Email App" to send.',
+          description: res?.error || 'Email provider not configured — click "Open in Email App" to send.',
         });
         onSuccess();
       }
@@ -423,7 +423,7 @@ export function InfluencerEmailModal({
               <div className={`p-2.5 rounded-lg border text-[11px] flex items-center gap-2 ${isDark ? 'border-amber-500/30 bg-amber-500/10 text-amber-300' : 'border-amber-200 bg-amber-50 text-amber-800'}`}>
                 <AlertCircle size={13} className="shrink-0" />
                 <span>
-                  Direct SMTP/Resend is not configured (`RESEND_API_KEY`). Clicking Send logs it in Track History and gives you a 1-click <strong>Open in Email App</strong> link.
+                  No email server configured yet (`SMTP_HOST` / `SMTP_USER` / `SMTP_PASS` or `RESEND_API_KEY`). Clicking Send logs it in Track History and gives you a 1-click <strong>Open in Email App</strong> link.
                 </span>
               </div>
             )}

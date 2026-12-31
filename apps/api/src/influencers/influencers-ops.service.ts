@@ -1,6 +1,7 @@
 import { Injectable, OnModuleInit } from '@nestjs/common';
 import fs from 'node:fs';
 import path from 'node:path';
+import nodemailer from 'nodemailer';
 import { Database } from '../core/database';
 import { NotificationsService } from '../notifications/notifications.module';
 
@@ -340,8 +341,12 @@ export class InfluencersOpsService implements OnModuleInit {
     } catch {}
   }
 
+  isSmtpConfigured(): boolean {
+    return Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS);
+  }
+
   isEmailConfigured(): boolean {
-    return Boolean(process.env.RESEND_API_KEY && process.env.EMAIL_FROM);
+    return this.isSmtpConfigured() || Boolean(process.env.RESEND_API_KEY && process.env.EMAIL_FROM);
   }
 
   isWhatsappConfigured(): boolean {
@@ -381,7 +386,7 @@ export class InfluencersOpsService implements OnModuleInit {
     if (!this.isEmailConfigured()) {
       return {
         sent: false,
-        error: 'RESEND_API_KEY / EMAIL_FROM not configured on server',
+        error: 'Email provider not configured (set SMTP_HOST/SMTP_USER/SMTP_PASS or RESEND_API_KEY/EMAIL_FROM)',
         mailtoUrl,
       };
     }
@@ -408,6 +413,58 @@ export class InfluencersOpsService implements OnModuleInit {
         </div>
       </div>
     `;
+
+    // 1. Prefer SMTP (Hostinger, Gmail, Zoho, Outlook, etc.) when configured
+    if (this.isSmtpConfigured()) {
+      try {
+        const port = Number(process.env.SMTP_PORT || 465);
+        const secure =
+          process.env.SMTP_SECURE !== undefined
+            ? String(process.env.SMTP_SECURE).toLowerCase() === 'true'
+            : port === 465;
+
+        const transporter = nodemailer.createTransport({
+          host: process.env.SMTP_HOST,
+          port,
+          secure,
+          auth: {
+            user: process.env.SMTP_USER,
+            pass: process.env.SMTP_PASS,
+          },
+        });
+
+        const fromAddress =
+          (process.env.EMAIL_FROM || '').trim() || `Mad O Media <${process.env.SMTP_USER}>`;
+
+        const info = await transporter.sendMail({
+          from: fromAddress,
+          to: params.to,
+          cc: params.cc && params.cc.length > 0 ? params.cc : undefined,
+          subject: params.subject,
+          text: fullPlainText,
+          html: htmlBody,
+          attachments: params.icsContent
+            ? [
+                {
+                  filename: params.icsFilename || 'campaign-schedule.ics',
+                  content: params.icsContent,
+                  contentType: 'text/calendar; charset=utf-8; method=PUBLISH',
+                },
+              ]
+            : undefined,
+        });
+
+        return { sent: true, providerId: info?.messageId, mailtoUrl };
+      } catch (err: any) {
+        return {
+          sent: false,
+          error: err?.message || 'SMTP send failed',
+          mailtoUrl,
+        };
+      }
+    }
+
+    // 2. Fallback to Resend API when configured
 
     const payload: Record<string, any> = {
       from: process.env.EMAIL_FROM,

@@ -850,7 +850,7 @@ export class InfluencersController implements OnModuleInit {
       historyEntry,
       message: result.sent
         ? `Email sent to ${d.to} and logged in track history`
-        : 'Email logged in track history (RESEND_API_KEY not configured — open your email app to send)',
+        : 'Email logged in track history (configure SMTP or Resend to send directly — open your email app to send)',
     };
   }
 
