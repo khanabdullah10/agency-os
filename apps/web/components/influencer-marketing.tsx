@@ -551,6 +551,7 @@ export function InfluencerMarketingView() {
       const res = await api<any>('/influencers/ops');
       if (res?.ok) {
         setOps({
+          brands: Array.isArray(res.brands) ? res.brands : [],
           schedules: Array.isArray(res.schedules) ? res.schedules : [],
           history: Array.isArray(res.history) ? res.history : [],
           emailConfigured: Boolean(res.emailConfigured),
@@ -560,6 +561,21 @@ export function InfluencerMarketingView() {
       }
     } catch {}
   }, []);
+
+  const reloadWorkbook = useCallback(async () => {
+    try {
+      const res = await api<any>('/influencers/sheet');
+      if (res?.data?.tabs) {
+        const hydrated = ensureCollaborationTabs(res.data, columns);
+        setWorkbook((prev) => ({
+          ...hydrated,
+          activeTab: hydrated.tabs.some((t) => t.id === prev.activeTab)
+            ? prev.activeTab
+            : hydrated.activeTab,
+        }));
+      }
+    } catch {}
+  }, [columns]);
   const [deleteSheetOpen, setDeleteSheetOpen] = useState(false);
   const [sheetToDelete, setSheetToDelete] = useState<SheetTab | null>(null);
   const [clearBrandFromMaster, setClearBrandFromMaster] = useState(true);
@@ -2627,6 +2643,12 @@ export function InfluencerMarketingView() {
     if (!name && !instaId) return null;
     const phone = String(currentTab.data[`C${selectedRow}`]?.v || '').trim();
     const email = String(currentTab.data[`D${selectedRow}`]?.v || '').trim();
+    const genre = String(currentTab.data[`E${selectedRow}`]?.v || '').trim();
+    const age = String(currentTab.data[`F${selectedRow}`]?.v || '').trim();
+    const gender = String(currentTab.data[`G${selectedRow}`]?.v || '').trim();
+    const city = String(currentTab.data[`H${selectedRow}`]?.v || '').trim();
+    const address = String(currentTab.data[`I${selectedRow}`]?.v || '').trim();
+    const followers = String(currentTab.data[`J${selectedRow}`]?.v || '').trim();
     const brand = String(currentTab.data[`K${selectedRow}`]?.v || '').trim() || (currentTab.id !== masterTab.id ? currentTab.name : '');
     const reel = String(currentTab.data[`L${selectedRow}`]?.v || '').trim();
     const story = String(currentTab.data[`M${selectedRow}`]?.v || '').trim();
@@ -2643,6 +2665,12 @@ export function InfluencerMarketingView() {
       instaId,
       phone,
       email,
+      genre,
+      age,
+      gender,
+      city,
+      address,
+      followers,
       brand,
       reel,
       story,
@@ -5934,8 +5962,12 @@ export function InfluencerMarketingView() {
           creator={managerModal.creator}
           schedule={managerModal.schedule}
           ops={ops}
+          availableBrands={customBrandTabs.map((t) => t.name)}
           onClose={() => setManagerModal(null)}
-          onSuccess={refreshOps}
+          onSuccess={() => {
+            refreshOps();
+            reloadWorkbook();
+          }}
         />
       )}
       {managerModal?.kind === 'schedule' && managerModal.creator && (
@@ -5943,8 +5975,12 @@ export function InfluencerMarketingView() {
           isDark={isDark}
           creator={managerModal.creator}
           ops={ops}
+          availableBrands={customBrandTabs.map((t) => t.name)}
           onClose={() => setManagerModal(null)}
-          onSuccess={() => refreshOps()}
+          onSuccess={() => {
+            refreshOps();
+            reloadWorkbook();
+          }}
         />
       )}
       {managerModal?.kind === 'draft' && managerModal.creator && (

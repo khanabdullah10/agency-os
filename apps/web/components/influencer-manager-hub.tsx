@@ -37,6 +37,12 @@ export interface CreatorRowContext {
   instaId: string;
   phone: string;
   email: string;
+  genre?: string;
+  age?: string;
+  gender?: string;
+  city?: string;
+  address?: string;
+  followers?: string;
   brand: string;
   reel: string;
   story: string;
@@ -108,6 +114,7 @@ export interface InfluencerHistoryEntry {
 }
 
 export interface InfluencerOpsPayload {
+  brands?: string[];
   schedules: InfluencerSchedule[];
   history: InfluencerHistoryEntry[];
   emailConfigured: boolean;
@@ -151,6 +158,48 @@ function buildDefaultTerms(collabType: 'Paid' | 'Barter', brand: string, amount?
 5. Usage & Exclusivity: ${brand} and Mad O Media may repost the approved content organically on brand social handles with creator credit.
 6. Guidelines & Compliance: Content must be original, free of copyrighted music issues, avoid competitor branding, and remain live on the creator's profile for at least 90 days.
 7. Confidentiality: Campaign briefs, pricing, and unreleased product details are strictly confidential.`;
+}
+
+function isRealBrandName(name?: string): boolean {
+  const clean = String(name || '').trim().toLowerCase();
+  return Boolean(
+    clean &&
+      clean !== 'general' &&
+      clean !== 'brand campaign' &&
+      clean !== 'master influencers' &&
+      clean !== 'paid collaboration' &&
+      clean !== 'barter collaboration'
+  );
+}
+
+function buildEmailSubjectTemplate(brand: string, creatorName: string, collabType: 'Paid' | 'Barter'): string {
+  const displayBrand = brand.trim() || 'Brand Campaign';
+  return `Collaboration Brief & Terms — ${displayBrand} × ${creatorName || 'Creator'} (${collabType})`;
+}
+
+function buildEmailBodyTemplate(params: {
+  creatorName: string;
+  brand: string;
+  collabType: 'Paid' | 'Barter';
+  deliverables: string;
+  amount: string;
+  schedule?: InfluencerSchedule | null;
+  managerName: string;
+}): string {
+  const displayBrand = params.brand.trim() || 'our upcoming brand campaign';
+  const lineItems = [
+    `• Brand / Campaign: ${params.brand.trim() || 'To be confirmed'}`,
+    `• Collaboration Type: ${params.collabType}`,
+    `• Deliverables: ${params.deliverables}`,
+    `• Commercials: ${params.collabType === 'Barter' ? 'Barter / PR Gifting' : params.amount}`,
+    params.schedule?.scheduledAt ? `• Scheduled Date & Time: ${formatDateTime(params.schedule.scheduledAt)}` : '',
+    params.schedule?.location ? `• Location: ${params.schedule.location}` : '',
+    params.schedule?.draftDueAt ? `• Draft Submission Due: ${formatDateTime(params.schedule.draftDueAt)}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  return `Hi ${params.creatorName || 'there'},\n\nIt was great speaking with you! We are excited to confirm your collaboration with ${displayBrand} through Mad O Media.\n\nCollaboration Details:\n${lineItems}\n\nPlease review the Terms & Conditions below and reply with "Agreed" to confirm your slot.\n\nWarm regards,\n${params.managerName || 'Mad O Media Team'}\nMad O Media · Influencer Marketing`;
 }
 
 function formatDateTime(iso?: string): string {
@@ -289,6 +338,7 @@ export function InfluencerEmailModal({
   creator,
   schedule,
   ops,
+  availableBrands = [],
   onClose,
   onSuccess,
 }: {
@@ -296,32 +346,79 @@ export function InfluencerEmailModal({
   creator: CreatorRowContext;
   schedule?: InfluencerSchedule | null;
   ops: InfluencerOpsPayload;
+  availableBrands?: string[];
   onClose: () => void;
   onSuccess: () => void;
 }) {
-  const brand = schedule?.brand || creator.brand || 'Brand Campaign';
-  const collabType = schedule?.collaborationType || creator.collaborationType || 'Paid';
-  const amount =
-    schedule?.commercialAmount ||
-    (collabType === 'Barter'
-      ? 'Barter / PR Gifting'
-      : [creator.reel ? `Reel: ${creator.reel}` : '', creator.story ? `Story: ${creator.story}` : '']
-          .filter(Boolean)
-          .join(' • ') || 'As discussed on call');
+  const brandOptions = useMemo(() => {
+    const set = new Set<string>();
+    [...availableBrands, ...(ops.brands || [])].forEach((b) => {
+      const clean = String(b || '').trim();
+      if (isRealBrandName(clean)) set.add(clean);
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [availableBrands, ops.brands]);
+
+  const rawInitialBrand = schedule?.brand || creator.brand || '';
+  const initialBrand = isRealBrandName(rawInitialBrand) ? rawInitialBrand.trim() : '';
+  const initialCollab: 'Paid' | 'Barter' = schedule?.collaborationType || creator.collaborationType || 'Paid';
+  const paidAmountText =
+    (schedule?.commercialAmount && schedule.commercialAmount !== 'Barter' ? schedule.commercialAmount : '') ||
+    [creator.reel && creator.reel.toLowerCase() !== 'barter' ? `Reel: ${creator.reel}` : '', creator.story && creator.story.toLowerCase() !== 'barter' ? `Story: ${creator.story}` : '']
+      .filter(Boolean)
+      .join(' • ') ||
+    'As discussed on call';
   const deliverables = schedule?.deliverables || '1 Instagram Reel + 2 Stories';
+
+  const [selectedBrand, setSelectedBrand] = useState(initialBrand);
+  const [isCustomBrand, setIsCustomBrand] = useState(
+    Boolean(initialBrand && !brandOptions.includes(initialBrand))
+  );
+  const [collabType, setCollabType] = useState<'Paid' | 'Barter'>(initialCollab);
+
+  const brand = selectedBrand.trim() || 'General';
+  const amount = collabType === 'Barter' ? 'Barter / PR Gifting' : paidAmountText;
 
   const [to, setTo] = useState(schedule?.email || creator.email || '');
   const [subject, setSubject] = useState(
-    `Collaboration Brief & Terms — ${brand} × ${creator.name || 'Creator'} (${collabType})`
+    buildEmailSubjectTemplate(brand, creator.name || 'Creator', initialCollab)
   );
   const [body, setBody] = useState(
-    `Hi ${creator.name || 'there'},\n\nIt was great speaking with you! We are excited to confirm your collaboration with ${brand} through Mad O Media.\n\nCollaboration Details:\n• Brand / Campaign: ${brand}\n• Collaboration Type: ${collabType}\n• Deliverables: ${deliverables}\n• Commercials: ${amount}${schedule?.scheduledAt ? `\n• Scheduled Date & Time: ${formatDateTime(schedule.scheduledAt)}` : ''}${schedule?.location ? `\n• Location: ${schedule.location}` : ''}${schedule?.draftDueAt ? `\n• Draft Submission Due: ${formatDateTime(schedule.draftDueAt)}` : ''}\n\nPlease review the Terms & Conditions below and reply with "Agreed" to confirm your slot.\n\nWarm regards,\n${ops.managerDefaults.name || 'Mad O Media Team'}\nMad O Media · Influencer Marketing`
+    buildEmailBodyTemplate({
+      creatorName: creator.name || 'there',
+      brand,
+      collabType: initialCollab,
+      deliverables,
+      amount: initialCollab === 'Barter' ? 'Barter / PR Gifting' : paidAmountText,
+      schedule,
+      managerName: ops.managerDefaults.name || 'Mad O Media Team',
+    })
   );
-  const [terms, setTerms] = useState(buildDefaultTerms(collabType, brand, amount));
+  const [terms, setTerms] = useState(
+    buildDefaultTerms(initialCollab, brand, initialCollab === 'Barter' ? 'Barter / PR Gifting' : paidAmountText)
+  );
   const [attachCalendar, setAttachCalendar] = useState(Boolean(schedule));
   const [mode, setMode] = useState<'edit' | 'preview'>('edit');
   const [sending, setSending] = useState(false);
   const [fallbackMailto, setFallbackMailto] = useState<string | null>(null);
+
+  const regenerateTemplates = (nextBrand: string, nextCollab: 'Paid' | 'Barter') => {
+    const resolvedBrand = nextBrand.trim() || 'General';
+    const resolvedAmt = nextCollab === 'Barter' ? 'Barter / PR Gifting' : paidAmountText;
+    setSubject(buildEmailSubjectTemplate(resolvedBrand, creator.name || 'Creator', nextCollab));
+    setBody(
+      buildEmailBodyTemplate({
+        creatorName: creator.name || 'there',
+        brand: resolvedBrand,
+        collabType: nextCollab,
+        deliverables,
+        amount: resolvedAmt,
+        schedule,
+        managerName: ops.managerDefaults.name || 'Mad O Media Team',
+      })
+    );
+    setTerms(buildDefaultTerms(nextCollab, resolvedBrand, resolvedAmt));
+  };
 
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -340,6 +437,15 @@ export function InfluencerEmailModal({
           terms: terms.trim(),
           influencerName: creator.name,
           instaId: creator.instaId,
+          phone: creator.phone,
+          genre: creator.genre || '',
+          age: creator.age || '',
+          gender: creator.gender || '',
+          city: creator.city || '',
+          address: creator.address || '',
+          followers: creator.followers || '',
+          reel: collabType === 'Barter' ? 'Barter' : creator.reel,
+          story: collabType === 'Barter' ? 'Barter' : creator.story,
           brand,
           collaborationType: collabType,
           deliverables,
@@ -349,14 +455,23 @@ export function InfluencerEmailModal({
         }),
       });
       if (res?.sent) {
-        toast.success(`Email & T&C sent to ${to.trim()}`);
+        toast.success(
+          res?.addedToBrandSheet && res?.brandSheetName
+            ? `Email sent & added to "${res.brandSheetName}" sheet`
+            : `Email & T&C sent to ${to.trim()}`
+        );
         onSuccess();
         onClose();
       } else {
         setFallbackMailto(res?.mailtoUrl || null);
-        toast.info('Email logged in track history', {
-          description: res?.error || 'Email provider not configured — click "Open in Email App" to send.',
-        });
+        toast.info(
+          res?.addedToBrandSheet && res?.brandSheetName
+            ? `Logged & added to "${res.brandSheetName}" sheet`
+            : 'Email logged in track history',
+          {
+            description: res?.error || 'Email provider not configured — click "Open in Email App" to send.',
+          }
+        );
         onSuccess();
       }
     } catch (err: any) {
@@ -430,6 +545,90 @@ export function InfluencerEmailModal({
 
             {mode === 'edit' ? (
               <>
+                <div className={`p-3 rounded-xl border space-y-2.5 ${isDark ? 'border-sky-500/30 bg-sky-500/5' : 'border-sky-200 bg-sky-50/50'}`}>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="text-[11px] font-semibold text-sky-400 flex items-center gap-1">
+                          <Building2 size={11} /> Select Brand / Client Sheet
+                        </label>
+                        {brandOptions.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setIsCustomBrand((v) => !v)}
+                            className="text-[10px] font-semibold text-pink-400 hover:underline cursor-pointer"
+                          >
+                            {isCustomBrand ? '← Choose from list' : '+ New Brand'}
+                          </button>
+                        )}
+                      </div>
+                      {!isCustomBrand && brandOptions.length > 0 ? (
+                        <select
+                          value={selectedBrand}
+                          onChange={(e) => {
+                            if (e.target.value === '__CUSTOM__') {
+                              setIsCustomBrand(true);
+                              setSelectedBrand('');
+                            } else {
+                              setSelectedBrand(e.target.value);
+                              regenerateTemplates(e.target.value, collabType);
+                            }
+                          }}
+                          className={`w-full px-3 py-2 rounded-lg border text-xs font-semibold outline-hidden cursor-pointer ${
+                            isDark ? 'border-zinc-700 bg-zinc-900 text-zinc-100 focus:border-sky-500' : 'border-stone-300 bg-white text-stone-900 focus:border-sky-500'
+                          }`}
+                        >
+                          <option value="">General (no specific brand sheet)</option>
+                          {brandOptions.map((b) => (
+                            <option key={b} value={b}>
+                              {b}
+                            </option>
+                          ))}
+                          <option value="__CUSTOM__">+ Other / Enter new brand...</option>
+                        </select>
+                      ) : (
+                        <input
+                          type="text"
+                          placeholder="e.g. Zara, Nike, Willow & Root"
+                          value={selectedBrand}
+                          onChange={(e) => {
+                            setSelectedBrand(e.target.value);
+                            regenerateTemplates(e.target.value, collabType);
+                          }}
+                          className={`w-full px-3 py-2 rounded-lg border text-xs font-semibold outline-hidden ${
+                            isDark ? 'border-zinc-700 bg-zinc-900 text-zinc-100 focus:border-sky-500' : 'border-stone-300 bg-white text-stone-900 focus:border-sky-500'
+                          }`}
+                        />
+                      )}
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold mb-1 text-zinc-400">Collaboration Type</label>
+                      <select
+                        value={collabType}
+                        onChange={(e) => {
+                          const next = e.target.value as 'Paid' | 'Barter';
+                          setCollabType(next);
+                          regenerateTemplates(selectedBrand, next);
+                        }}
+                        className={`w-full px-3 py-2 rounded-lg border text-xs font-semibold outline-hidden cursor-pointer ${
+                          isDark ? 'border-zinc-700 bg-zinc-900 text-zinc-100 focus:border-sky-500' : 'border-stone-300 bg-white text-stone-900 focus:border-sky-500'
+                        }`}
+                      >
+                        <option value="Paid">Paid Collaboration</option>
+                        <option value="Barter">Barter Collaboration</option>
+                      </select>
+                    </div>
+                  </div>
+                  {isRealBrandName(selectedBrand) && (
+                    <p className={`text-[11px] flex items-center gap-1.5 ${isDark ? 'text-sky-300' : 'text-sky-700'}`}>
+                      <CheckCircle2 size={12} className="shrink-0" />
+                      <span>
+                        Template updated for <strong>{selectedBrand}</strong> ({collabType}). Sending will also add <strong>{creator.name || 'this creator'}</strong> to the <strong>{selectedBrand}</strong> sheet automatically.
+                      </span>
+                    </p>
+                  )}
+                </div>
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-[11px] font-semibold mb-1 text-zinc-400">To (Influencer Email) *</label>
@@ -580,15 +779,28 @@ export function InfluencerScheduleModal({
   isDark,
   creator,
   ops,
+  availableBrands = [],
   onClose,
   onSuccess,
 }: {
   isDark: boolean;
   creator: CreatorRowContext;
   ops: InfluencerOpsPayload;
+  availableBrands?: string[];
   onClose: () => void;
   onSuccess: (created?: InfluencerSchedule) => void;
 }) {
+  const brandOptions = useMemo(() => {
+    const set = new Set<string>();
+    [...availableBrands, ...(ops.brands || [])].forEach((b) => {
+      const clean = String(b || '').trim();
+      if (isRealBrandName(clean)) set.add(clean);
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [availableBrands, ops.brands]);
+
+  const initialBrand = isRealBrandName(creator.brand) ? creator.brand.trim() : '';
+
   const defaultCommercial =
     creator.collaborationType === 'Barter'
       ? 'Barter'
@@ -599,10 +811,9 @@ export function InfluencerScheduleModal({
   const [influencerName, setInfluencerName] = useState(creator.name || '');
   const [email, setEmail] = useState(creator.email || '');
   const [phone, setPhone] = useState(creator.phone || '');
-  const [brand, setBrand] = useState(
-    creator.brand && creator.brand !== 'Paid Collaboration' && creator.brand !== 'Barter Collaboration'
-      ? creator.brand
-      : ''
+  const [brand, setBrand] = useState(initialBrand);
+  const [isCustomBrand, setIsCustomBrand] = useState(
+    Boolean(initialBrand && !brandOptions.includes(initialBrand)) || brandOptions.length === 0
   );
   const [collaborationType, setCollaborationType] = useState<'Paid' | 'Barter'>(creator.collaborationType || 'Paid');
   const [commercialAmount, setCommercialAmount] = useState(defaultCommercial);
@@ -630,6 +841,14 @@ export function InfluencerScheduleModal({
           instaId: creator.instaId,
           email: email.trim(),
           phone: phone.trim(),
+          genre: creator.genre || '',
+          age: creator.age || '',
+          gender: creator.gender || '',
+          city: creator.city || '',
+          address: creator.address || '',
+          followers: creator.followers || '',
+          reel: collaborationType === 'Barter' ? 'Barter' : creator.reel,
+          story: collaborationType === 'Barter' ? 'Barter' : creator.story,
           brand: brand.trim(),
           collaborationType,
           commercialAmount: collaborationType === 'Barter' ? 'Barter' : commercialAmount.trim(),
@@ -642,9 +861,14 @@ export function InfluencerScheduleModal({
           sendCalendarEmail,
         }),
       });
-      toast.success(`Scheduled ${influencerName.trim()} for ${brand.trim()}`, {
-        description: 'Auto-reminders set for 1 day before and 6 hours before.',
-      });
+      toast.success(
+        res?.addedToBrandSheet && res?.brandSheetName
+          ? `Scheduled & added to "${res.brandSheetName}" sheet`
+          : `Scheduled ${influencerName.trim()} for ${brand.trim()}`,
+        {
+          description: 'Auto-reminders set for 1 day before and 6 hours before.',
+        }
+      );
       onSuccess(res?.schedule);
       onClose();
     } catch (err: any) {
@@ -695,15 +919,55 @@ export function InfluencerScheduleModal({
                 />
               </div>
               <div>
-                <label className="block text-[11px] font-semibold mb-1 text-zinc-400">Brand / Client *</label>
-                <input
-                  type="text"
-                  required
-                  placeholder="e.g. Zara, Nike, Willow & Root"
-                  value={brand}
-                  onChange={(e) => setBrand(e.target.value)}
-                  className={`w-full px-3 py-2 rounded-lg border text-xs outline-hidden ${isDark ? 'border-zinc-700 bg-zinc-900 text-zinc-100' : 'border-stone-300 bg-white'}`}
-                />
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-[11px] font-semibold text-zinc-400">Brand / Client *</label>
+                  {brandOptions.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setIsCustomBrand((v) => !v)}
+                      className="text-[10px] font-semibold text-pink-400 hover:underline cursor-pointer"
+                    >
+                      {isCustomBrand ? '← Choose from list' : '+ New Brand'}
+                    </button>
+                  )}
+                </div>
+                {!isCustomBrand && brandOptions.length > 0 ? (
+                  <select
+                    required
+                    value={brand}
+                    onChange={(e) => {
+                      if (e.target.value === '__CUSTOM__') {
+                        setIsCustomBrand(true);
+                        setBrand('');
+                      } else {
+                        setBrand(e.target.value);
+                      }
+                    }}
+                    className={`w-full px-3 py-2 rounded-lg border text-xs font-semibold outline-hidden cursor-pointer ${isDark ? 'border-zinc-700 bg-zinc-900 text-zinc-100 focus:border-sky-500' : 'border-stone-300 bg-white focus:border-sky-500'}`}
+                  >
+                    <option value="">Select Brand / Client...</option>
+                    {brandOptions.map((b) => (
+                      <option key={b} value={b}>
+                        {b}
+                      </option>
+                    ))}
+                    <option value="__CUSTOM__">+ Other / Enter new brand...</option>
+                  </select>
+                ) : (
+                  <input
+                    type="text"
+                    required
+                    placeholder="e.g. Zara, Nike, Willow & Root"
+                    value={brand}
+                    onChange={(e) => setBrand(e.target.value)}
+                    className={`w-full px-3 py-2 rounded-lg border text-xs outline-hidden ${isDark ? 'border-zinc-700 bg-zinc-900 text-zinc-100 focus:border-sky-500' : 'border-stone-300 bg-white focus:border-sky-500'}`}
+                  />
+                )}
+                {isRealBrandName(brand) && (
+                  <p className="text-[10px] text-sky-400 mt-1">
+                    Will also add {influencerName || 'creator'} to the <strong>{brand}</strong> sheet.
+                  </p>
+                )}
               </div>
             </div>
 

@@ -556,6 +556,123 @@ export class InfluencersController implements OnModuleInit {
   }
 
   /**
+   * Adds an influencer to the specified Brand (Client) sheet without duplicating or disturbing Master/Collab sheets.
+   * Creates the Brand sheet tab automatically if it does not exist yet, and merges existing row data from Master.
+   */
+  private async addInfluencerToBrandSheet(
+    agencyId: string,
+    brandName: string,
+    item: Record<string, any>,
+    updatedBy: string
+  ): Promise<{ added: boolean; alreadyExists: boolean; brandSheetName?: string }> {
+    const cleanBrand = String(brandName || '').trim();
+    const lowerBrand = cleanBrand.toLowerCase();
+    const reserved = new Set([
+      '',
+      'general',
+      'brand campaign',
+      'master influencers',
+      BARTER_SHEET_NAME.toLowerCase(),
+      PAID_SHEET_NAME.toLowerCase(),
+    ]);
+    if (reserved.has(lowerBrand)) {
+      return { added: false, alreadyExists: false };
+    }
+
+    const { data: wb } = await this.loadWorkbook(agencyId, updatedBy);
+    this.ensureCollaborationTabs(wb);
+
+    const masterTab = wb.tabs.find((t: any) => t.id === 'tab_master' || (t.name || '').includes('Master')) || wb.tabs[0];
+    const targetKey = normalizeInfluencerKey(item.instaId, item.name, item.email);
+
+    // Enrich missing fields from Master tab if creator exists there
+    const enriched: Record<string, any> = { ...item };
+    if (masterTab?.data) {
+      const mRows = masterTab.rowCount || 50;
+      for (let r = 2; r <= mRows; r++) {
+        const mName = String(masterTab.data[`A${r}`]?.v || '').trim();
+        const mInsta = String(masterTab.data[`B${r}`]?.v || '').trim();
+        const mEmail = String(masterTab.data[`D${r}`]?.v || '').trim();
+        if (!mName && !mInsta && !mEmail) continue;
+        if (normalizeInfluencerKey(mInsta, mName, mEmail) === targetKey) {
+          enriched.name = enriched.name || mName;
+          enriched.instaId = enriched.instaId || mInsta;
+          enriched.phone = enriched.phone || String(masterTab.data[`C${r}`]?.v || '').trim();
+          enriched.email = enriched.email || mEmail;
+          enriched.genre = enriched.genre || String(masterTab.data[`E${r}`]?.v || '').trim();
+          enriched.age = enriched.age || String(masterTab.data[`F${r}`]?.v || '').trim();
+          enriched.gender = enriched.gender || String(masterTab.data[`G${r}`]?.v || '').trim();
+          enriched.city = enriched.city || String(masterTab.data[`H${r}`]?.v || '').trim();
+          enriched.address = enriched.address || String(masterTab.data[`I${r}`]?.v || '').trim();
+          enriched.followers = enriched.followers || String(masterTab.data[`J${r}`]?.v || '').trim();
+          enriched.reel = enriched.reel || String(masterTab.data[`L${r}`]?.v || '').trim();
+          enriched.story = enriched.story || String(masterTab.data[`M${r}`]?.v || '').trim();
+          break;
+        }
+      }
+    }
+
+    // Find or create Brand tab
+    let brandTab = wb.tabs.find(
+      (t: any) =>
+        t.id !== masterTab.id &&
+        t.id !== BARTER_SHEET_ID &&
+        t.id !== PAID_SHEET_ID &&
+        (t.name || '').toLowerCase().trim() === lowerBrand
+    );
+
+    const colWidths = masterTab?.colWidths || {
+      A: 160, B: 150, C: 130, D: 180, E: 130, F: 70, G: 90, H: 120, I: 220, J: 100, K: 150, L: 130, M: 130, N: 110,
+    };
+
+    if (!brandTab) {
+      brandTab = {
+        id: 'tab_brand_' + Math.random().toString(36).substring(2, 8),
+        name: cleanBrand,
+        color: '#e1306c',
+        rowCount: 50,
+        colCount: masterTab?.colCount || 20,
+        colWidths: { ...colWidths },
+        data: buildInfluencerHeaderData('#fdf2f8', '#be185d'),
+      };
+      wb.tabs.push(brandTab);
+    }
+
+    // Unmark from deletedBrands if previously deleted
+    if (Array.isArray(wb.deletedBrands)) {
+      wb.deletedBrands = wb.deletedBrands.filter(
+        (b: string) => String(b || '').toLowerCase().trim() !== lowerBrand
+      );
+    }
+
+    // Check if influencer already exists on this Brand tab (avoid duplicates)
+    const bRowCount = brandTab.rowCount || 50;
+    for (let r = 2; r <= bRowCount; r++) {
+      const bName = String(brandTab.data?.[`A${r}`]?.v || '').trim();
+      const bInsta = String(brandTab.data?.[`B${r}`]?.v || '').trim();
+      const bEmail = String(brandTab.data?.[`D${r}`]?.v || '').trim();
+      if (!bName && !bInsta && !bEmail) continue;
+      if (targetKey && normalizeInfluencerKey(bInsta, bName, bEmail) === targetKey) {
+        return { added: false, alreadyExists: true, brandSheetName: brandTab.name };
+      }
+    }
+
+    // Remove from brandTab.excludedKeys if explicitly re-assigned via Email/Schedule
+    if (Array.isArray(brandTab.excludedKeys) && targetKey) {
+      brandTab.excludedKeys = brandTab.excludedKeys.filter((k: string) => k !== targetKey);
+    }
+
+    const isBarter = isBarterEntry(enriched);
+    if (isBarter) {
+      if (!enriched.reel) enriched.reel = 'Barter';
+      if (!enriched.story) enriched.story = 'Barter';
+    }
+    appendRowToTab(brandTab, enriched, isBarter, brandTab.name);
+    await this.saveWorkbook(agencyId, wb, updatedBy, 'Influencer Marketing');
+    return { added: true, alreadyExists: false, brandSheetName: brandTab.name };
+  }
+
+  /**
    * Public Webhook endpoint for Google Forms & Public Intake Form
    */
   @Public()
@@ -738,8 +855,11 @@ export class InfluencersController implements OnModuleInit {
       if (u) userContact = u;
     } catch {}
 
+    const brands = await this.getBrands(a.agencyId, a);
+
     return {
       ok: true,
+      brands,
       schedules: store.schedules.sort(
         (x, y) => new Date(x.scheduledAt).getTime() - new Date(y.scheduledAt).getTime()
       ),
@@ -770,6 +890,15 @@ export class InfluencersController implements OnModuleInit {
       terms: z.string().optional().default(''),
       influencerName: z.string().optional().default(''),
       instaId: z.string().optional().default(''),
+      phone: z.string().optional().default(''),
+      genre: z.string().optional().default(''),
+      age: z.string().optional().default(''),
+      gender: z.string().optional().default(''),
+      city: z.string().optional().default(''),
+      address: z.string().optional().default(''),
+      followers: z.string().optional().default(''),
+      reel: z.string().optional().default(''),
+      story: z.string().optional().default(''),
       brand: z.string().optional().default('General'),
       collaborationType: z.enum(['Paid', 'Barter']).optional().default('Paid'),
       deliverables: z.string().optional().default(''),
@@ -840,6 +969,36 @@ export class InfluencersController implements OnModuleInit {
       },
     });
 
+    // Auto-add influencer to the selected Brand (Client) sheet (deduplicated)
+    let brandSheetResult: { added: boolean; alreadyExists: boolean; brandSheetName?: string } = {
+      added: false,
+      alreadyExists: false,
+    };
+    try {
+      brandSheetResult = await this.addInfluencerToBrandSheet(
+        a.agencyId,
+        d.brand,
+        {
+          name: d.influencerName || d.to,
+          instaId: d.instaId,
+          phone: d.phone,
+          email: d.to,
+          genre: d.genre,
+          age: d.age,
+          gender: d.gender,
+          city: d.city,
+          address: d.address,
+          followers: d.followers,
+          reel: d.collaborationType === 'Barter' ? 'Barter' : d.reel,
+          story: d.collaborationType === 'Barter' ? 'Barter' : d.story,
+          collaborationType: d.collaborationType === 'Barter' ? 'Barter' : 'Commercial',
+          isBarter: d.collaborationType === 'Barter',
+          status: d.collaborationType === 'Barter' ? 'Barter Collab' : 'Invited (T&C)',
+        },
+        a.name
+      );
+    } catch {}
+
     await this.ops.saveOps(a.agencyId, store, a.name);
 
     return {
@@ -848,8 +1007,10 @@ export class InfluencersController implements OnModuleInit {
       error: result.error,
       mailtoUrl: result.mailtoUrl,
       historyEntry,
+      addedToBrandSheet: brandSheetResult.added,
+      brandSheetName: brandSheetResult.brandSheetName,
       message: result.sent
-        ? `Email sent to ${d.to} and logged in track history`
+        ? `Email sent to ${d.to}${brandSheetResult.added && brandSheetResult.brandSheetName ? ` & added to "${brandSheetResult.brandSheetName}" sheet` : ''}`
         : 'Email logged in track history (configure SMTP or Resend to send directly — open your email app to send)',
     };
   }
@@ -866,6 +1027,14 @@ export class InfluencersController implements OnModuleInit {
       instaId: z.string().optional().default(''),
       email: z.string().optional().default(''),
       phone: z.string().optional().default(''),
+      genre: z.string().optional().default(''),
+      age: z.string().optional().default(''),
+      gender: z.string().optional().default(''),
+      city: z.string().optional().default(''),
+      address: z.string().optional().default(''),
+      followers: z.string().optional().default(''),
+      reel: z.string().optional().default(''),
+      story: z.string().optional().default(''),
       brand: z.string().min(1, 'Brand / campaign is required'),
       collaborationType: z.enum(['Paid', 'Barter']).optional().default('Paid'),
       commercialAmount: z.string().optional().default(''),
@@ -959,6 +1128,36 @@ export class InfluencersController implements OnModuleInit {
       });
     }
 
+    // Auto-add influencer to the selected Brand (Client) sheet (deduplicated)
+    let brandSheetResult: { added: boolean; alreadyExists: boolean; brandSheetName?: string } = {
+      added: false,
+      alreadyExists: false,
+    };
+    try {
+      brandSheetResult = await this.addInfluencerToBrandSheet(
+        a.agencyId,
+        schedule.brand,
+        {
+          name: schedule.influencerName,
+          instaId: schedule.instaId,
+          phone: schedule.phone,
+          email: schedule.email,
+          genre: d.genre,
+          age: d.age,
+          gender: d.gender,
+          city: d.city,
+          address: d.address,
+          followers: d.followers,
+          reel: schedule.collaborationType === 'Barter' ? 'Barter' : (d.reel || schedule.commercialAmount),
+          story: schedule.collaborationType === 'Barter' ? 'Barter' : d.story,
+          collaborationType: schedule.collaborationType === 'Barter' ? 'Barter' : 'Commercial',
+          isBarter: schedule.collaborationType === 'Barter',
+          status: schedule.collaborationType === 'Barter' ? 'Barter Collab' : 'Scheduled',
+        },
+        a.name
+      );
+    } catch {}
+
     await this.ops.saveOps(a.agencyId, store, a.name);
 
     const waText = `📅 Scheduled: ${schedule.influencerName} × ${schedule.brand}\nWhen: ${whenText}${schedule.location ? `\nWhere: ${schedule.location}` : ''}\nDeliverables: ${schedule.deliverables || 'As agreed'}${schedule.draftDueAt ? `\nDraft Due: ${formatScheduleDateIST(schedule.draftDueAt)}` : ''}`;
@@ -966,11 +1165,15 @@ export class InfluencersController implements OnModuleInit {
     return {
       ok: true,
       schedule,
+      addedToBrandSheet: brandSheetResult.added,
+      brandSheetName: brandSheetResult.brandSheetName,
       icsUrl: `/api/influencers/schedules/${schedule.id}/ics`,
       googleCalendarUrl: buildGoogleCalendarUrl(schedule),
       whatsappManagerUrl: buildWhatsAppUrl(managerWhatsapp, waText),
       emailResult,
-      message: 'Appointment added to Influencer Calendar with 1-day & 6-hour reminders',
+      message: brandSheetResult.added && brandSheetResult.brandSheetName
+        ? `Scheduled & added to "${brandSheetResult.brandSheetName}" sheet with 1-day & 6-hour reminders`
+        : 'Appointment added to Influencer Calendar with 1-day & 6-hour reminders',
     };
   }
 
