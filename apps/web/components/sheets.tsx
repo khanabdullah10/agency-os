@@ -1584,53 +1584,58 @@ export function SpreadsheetView() {
     toast.success(`Inserted column ${insertedCol}${preset ? ` (${preset.title})` : ''}`);
   };
 
-  const handleDeleteColumn = (targetCol: string) => {
+  const handleDeleteColumns = (startColIdx: number, endColIdx: number) => {
     if (currentTab.isLocked) {
       toast.error('Sheet is locked');
       return;
     }
-    if (currentTab.colCount <= 2) {
-      toast.error('Sheet must have at least 2 columns');
+    const lo = Math.max(0, Math.min(startColIdx, endColIdx));
+    const hi = Math.min(currentTab.colCount - 1, Math.max(startColIdx, endColIdx));
+    const removeCount = hi - lo + 1;
+    if (currentTab.colCount - removeCount < 1) {
+      toast.error('Sheet must have at least 1 column');
       return;
     }
-    const delIdx = colIndex(targetCol);
+
     const newData: Record<string, CellFormat> = {};
     Object.entries(currentTab.data).forEach(([key, val]) => {
       const p = parseCellCoord(key);
       const cIdx = colIndex(p.col);
-      if (cIdx < delIdx) {
+      if (cIdx < lo) {
         newData[key] = val;
-      } else if (cIdx > delIdx) {
-        newData[`${colLetter(cIdx - 1)}${p.row}`] = val;
+      } else if (cIdx > hi) {
+        newData[`${colLetter(cIdx - removeCount)}${p.row}`] = val;
       }
+      // Columns inside [lo, hi] are completely dropped (headers, values & formulas)
     });
 
     const newWidths: Record<string, number> = {};
     Object.entries(currentTab.colWidths || {}).forEach(([c, w]) => {
       const cIdx = colIndex(c);
-      if (cIdx < delIdx) newWidths[c] = w;
-      else if (cIdx > delIdx) newWidths[colLetter(cIdx - 1)] = w;
+      if (cIdx < lo) newWidths[c] = w;
+      else if (cIdx > hi) newWidths[colLetter(cIdx - removeCount)] = w;
     });
 
     const newDropdowns: Record<string, ColumnDropdownConfig> = {};
     Object.entries(currentTab.colDropdowns || {}).forEach(([c, cfg]) => {
       const cIdx = colIndex(c);
-      if (cIdx < delIdx) newDropdowns[c] = cfg;
-      else if (cIdx > delIdx) newDropdowns[colLetter(cIdx - 1)] = cfg;
+      if (cIdx < lo) newDropdowns[c] = cfg;
+      else if (cIdx > hi) newDropdowns[colLetter(cIdx - removeCount)] = cfg;
     });
 
     const newWrap: Record<string, boolean> = {};
     Object.entries(currentTab.colWrap || {}).forEach(([c, w]) => {
       const cIdx = colIndex(c);
-      if (cIdx < delIdx) newWrap[c] = w;
-      else if (cIdx > delIdx) newWrap[colLetter(cIdx - 1)] = w;
+      if (cIdx < lo) newWrap[c] = w;
+      else if (cIdx > hi) newWrap[colLetter(cIdx - removeCount)] = w;
     });
 
+    const nextColCount = currentTab.colCount - removeCount;
     const newTabs = workbook.tabs.map((tab) =>
       tab.id === currentTab.id
         ? {
             ...tab,
-            colCount: tab.colCount - 1,
+            colCount: nextColCount,
             colWidths: newWidths,
             colDropdowns: newDropdowns,
             colWrap: newWrap,
@@ -1638,9 +1643,58 @@ export function SpreadsheetView() {
           }
         : tab
     );
-    pushState({ ...workbook, tabs: newTabs });
-    setSelectedCell('A1');
-    toast.success(`Deleted column ${targetCol}`);
+    const nextWb = { ...workbook, tabs: newTabs };
+    pushState(nextWb);
+    handleSave(nextWb, title, true);
+    const safeCol = colLetter(Math.min(lo, nextColCount - 1));
+    setSelectedCell(`${safeCol}1`);
+    toast.success(
+      removeCount === 1
+        ? `Deleted column ${colLetter(lo)}`
+        : `Deleted columns ${colLetter(lo)}:${colLetter(hi)}`
+    );
+  };
+
+  const handleDeleteColumn = (targetCol: string) => {
+    const targetIdx = colIndex(targetCol);
+    // If multiple columns are selected and target is inside selection, delete all selected columns
+    if (
+      selectionRange.endCol > selectionRange.startCol &&
+      targetIdx >= selectionRange.startCol &&
+      targetIdx <= selectionRange.endCol
+    ) {
+      handleDeleteColumns(selectionRange.startCol, selectionRange.endCol);
+      return;
+    }
+    handleDeleteColumns(targetIdx, targetIdx);
+  };
+
+  const handleClearColumnsData = (startColIdx: number, endColIdx: number) => {
+    if (currentTab.isLocked) {
+      toast.error('Sheet is locked');
+      return;
+    }
+    const lo = Math.max(0, Math.min(startColIdx, endColIdx));
+    const hi = Math.min(currentTab.colCount - 1, Math.max(startColIdx, endColIdx));
+    const newData = { ...currentTab.data };
+    Object.keys(newData).forEach((key) => {
+      const p = parseCellCoord(key);
+      const cIdx = colIndex(p.col);
+      if (cIdx >= lo && cIdx <= hi && p.row >= 2) {
+        delete newData[key];
+      }
+    });
+    const newTabs = workbook.tabs.map((tab) =>
+      tab.id === currentTab.id ? { ...tab, data: newData } : tab
+    );
+    const nextWb = { ...workbook, tabs: newTabs };
+    pushState(nextWb);
+    handleSave(nextWb, title, true);
+    toast.success(
+      lo === hi
+        ? `Cleared data in column ${colLetter(lo)}`
+        : `Cleared data in columns ${colLetter(lo)}:${colLetter(hi)}`
+    );
   };
 
   const handleSortColumn = (col: string, direction: 'asc' | 'desc') => {
@@ -2161,7 +2215,7 @@ export function SpreadsheetView() {
       } else if (e.key === 'Delete' || e.key === 'Backspace') {
         e.preventDefault();
         if (currentTab.isLocked) return;
-        updateSelectedRangeFormat({ v: '' });
+        updateSelectedRangeFormat({ v: '', f: undefined });
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault();
         handleUndo();
@@ -2314,13 +2368,13 @@ export function SpreadsheetView() {
 
   const defaultRowMinHeightClass =
     currentTab.rowDensity === 'comfortable'
-      ? 'min-h-[42px]'
+      ? 'min-h-[46px]'
       : currentTab.rowDensity === 'compact'
-      ? 'min-h-[26px]'
-      : 'min-h-[30px]';
+      ? 'min-h-[30px]'
+      : 'min-h-[36px]';
 
   const defaultRowHeightPx =
-    currentTab.rowDensity === 'comfortable' ? 42 : currentTab.rowDensity === 'compact' ? 26 : 30;
+    currentTab.rowDensity === 'comfortable' ? 46 : currentTab.rowDensity === 'compact' ? 30 : 36;
 
   return (
     <div
@@ -2762,7 +2816,7 @@ export function SpreadsheetView() {
         <select
           title="Font Size"
           aria-label="Font size"
-          value={activeCellFormat.fontSize || currentTab.defaultFontSize || 12}
+          value={activeCellFormat.fontSize || currentTab.defaultFontSize || 14}
           onChange={(e) => updateSelectedRangeFormat({ fontSize: Number(e.target.value) })}
           className={`text-[11px] font-medium px-1 py-0.5 rounded border outline-hidden cursor-pointer shrink-0 ${
             isDark ? 'bg-zinc-800 border-zinc-700 text-zinc-200' : 'bg-white border-stone-300 text-stone-700'
@@ -3138,7 +3192,7 @@ export function SpreadsheetView() {
         {loadingSheet ? (
           <div className="p-12 text-center text-xs text-zinc-400">Loading Social Media Calendar workbook...</div>
         ) : (
-          <table className="border-collapse table-fixed w-max text-xs">
+          <table className="sheet-table border-collapse table-fixed w-max text-[13.5px]">
             <thead>
               <tr className={`sticky top-0 z-30 ${isDark ? 'bg-[#171b24]' : 'bg-stone-100'}`}>
                 <th
@@ -3148,7 +3202,7 @@ export function SpreadsheetView() {
                     setSelectionFocus(`${colLetter(currentTab.colCount - 1)}${currentTab.rowCount}`);
                   }}
                   title="Select all cells"
-                  className={`sticky top-0 left-0 z-40 h-7 border text-center font-normal cursor-pointer ${
+                  className={`sticky top-0 left-0 z-40 h-8 border text-center font-semibold cursor-pointer ${
                     isDark ? 'border-zinc-800 bg-[#151821] text-zinc-500' : 'border-stone-300 bg-stone-200 text-stone-500'
                   }`}
                 >
@@ -3174,13 +3228,32 @@ export function SpreadsheetView() {
                       }}
                       onClick={(e) => {
                         if (e.shiftKey) {
+                          const anchorCol = parseCellCoord(selectionAnchor).col;
+                          setSelectionAnchor(`${anchorCol}1`);
                           setSelectionFocus(`${col}${currentTab.rowCount}`);
                         } else {
                           setSelectionAnchor(`${col}1`);
                           setSelectionFocus(`${col}${currentTab.rowCount}`);
                         }
                       }}
-                      className={`group relative h-7 px-1.5 border text-center font-semibold text-[11px] tracking-wider ${
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        const clickedIdx = colIndex(col);
+                        const insideMulti =
+                          selectionRange.endCol > selectionRange.startCol &&
+                          clickedIdx >= selectionRange.startCol &&
+                          clickedIdx <= selectionRange.endCol;
+                        if (!insideMulti) {
+                          setSelectionAnchor(`${col}1`);
+                          setSelectionFocus(`${col}${currentTab.rowCount}`);
+                        }
+                        const menuH = 340;
+                        const top = Math.min(e.clientY, window.innerHeight - menuH - 12);
+                        const left = Math.min(e.clientX, window.innerWidth - 230);
+                        setColMenu({ col, top: Math.max(8, top), left: Math.max(8, left) });
+                      }}
+                      className={`group relative h-8 px-1.5 border text-center font-bold text-xs tracking-wider ${
                         isFrozenCol ? 'sticky z-35' : ''
                       } ${
                         isDark
@@ -3446,7 +3519,7 @@ export function SpreadsheetView() {
                             wrapped
                               ? 'whitespace-pre-wrap break-words leading-snug py-1'
                               : 'truncate whitespace-nowrap overflow-hidden'
-                          } text-xs transition-colors ${
+                          } text-[13.5px] leading-snug transition-colors ${
                             isFrozenCol ? 'sticky z-10' : ''
                           } ${
                             isDark ? (showGrid ? 'border-zinc-800/80' : '') : showGrid ? 'border-stone-200' : ''
@@ -3476,7 +3549,7 @@ export function SpreadsheetView() {
                                   setFormulaValue(e.target.value);
                                 }}
                                 onBlur={() => commitEdit(editValue)}
-                                className="w-full min-h-[48px] px-1.5 py-1 bg-white dark:bg-zinc-900 text-foreground outline-hidden border border-emerald-500 text-xs font-sans z-30 resize-y rounded-xs"
+                                className="w-full min-h-[52px] px-2 py-1.5 bg-white dark:bg-zinc-900 text-foreground outline-hidden border border-emerald-500 text-[13.5px] leading-snug font-sans z-30 resize-y rounded-xs"
                               />
                             ) : (
                               <input
@@ -3489,7 +3562,7 @@ export function SpreadsheetView() {
                                   setFormulaValue(e.target.value);
                                 }}
                                 onBlur={() => commitEdit(editValue)}
-                                className="absolute inset-0 w-full h-full px-2 bg-white dark:bg-zinc-900 text-foreground outline-hidden border border-emerald-500 text-xs font-sans z-30"
+                                className="absolute inset-0 w-full h-full px-2 bg-white dark:bg-zinc-900 text-foreground outline-hidden border border-emerald-500 text-[13.5px] font-sans z-30"
                               />
                             )
                           ) : isUrl ? (
@@ -4259,15 +4332,66 @@ export function SpreadsheetView() {
               >
                 <Plus size={13} /> Insert Column Right
               </button>
-              <button
-                onClick={() => {
-                  handleDeleteColumn(colMenu.col);
-                  setColMenu(null);
-                }}
-                className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-rose-500/15 text-rose-500 text-left"
-              >
-                <Trash2 size={13} /> Delete Column {colMenu.col}
-              </button>
+              {(() => {
+                const targetIdx = colIndex(colMenu.col);
+                const isMultiCols =
+                  selectionRange.endCol > selectionRange.startCol &&
+                  targetIdx >= selectionRange.startCol &&
+                  targetIdx <= selectionRange.endCol;
+                const loCol = isMultiCols ? colLetter(selectionRange.startCol) : colMenu.col;
+                const hiCol = isMultiCols ? colLetter(selectionRange.endCol) : colMenu.col;
+                const colRangeLabel = isMultiCols ? `${loCol}:${hiCol}` : colMenu.col;
+                const loIdx = isMultiCols ? selectionRange.startCol : targetIdx;
+                const hiIdx = isMultiCols ? selectionRange.endCol : targetIdx;
+                return (
+                  <>
+                    <button
+                      onClick={async () => {
+                        const tsvLines: string[] = [];
+                        for (let r = 1; r <= currentTab.rowCount; r++) {
+                          const colsArr: string[] = [];
+                          for (let c = loIdx; c <= hiIdx; c++) {
+                            const cell = currentTab.data[`${colLetter(c)}${r}`];
+                            colsArr.push(cell?.v !== undefined && cell?.v !== null ? String(cell.v) : '');
+                          }
+                          tsvLines.push(colsArr.join('\t'));
+                        }
+                        try {
+                          await navigator.clipboard?.writeText(tsvLines.join('\n'));
+                        } catch {}
+                        setSelectionAnchor(`${colLetter(loIdx)}1`);
+                        setSelectionFocus(`${colLetter(hiIdx)}${currentTab.rowCount}`);
+                        toast.info(`Copied column${isMultiCols ? 's' : ''} ${colRangeLabel}`);
+                        setColMenu(null);
+                      }}
+                      className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg hover:bg-stone-100 dark:hover:bg-zinc-800 text-left"
+                    >
+                      <span className="flex items-center gap-2">
+                        <Copy size={13} /> Copy Column{isMultiCols ? 's' : ''} {colRangeLabel}
+                      </span>
+                      <kbd className="text-[10px] text-zinc-400">Ctrl+C</kbd>
+                    </button>
+                    <button
+                      onClick={() => {
+                        handleClearColumnsData(loIdx, hiIdx);
+                        setColMenu(null);
+                      }}
+                      className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-amber-500/15 text-amber-600 dark:text-amber-400 text-left"
+                    >
+                      <X size={13} /> Clear Data ({colRangeLabel})
+                    </button>
+                    <button
+                      onClick={() => {
+                        handleDeleteColumns(loIdx, hiIdx);
+                        setColMenu(null);
+                      }}
+                      className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-rose-500/15 text-rose-500 text-left font-medium"
+                    >
+                      <Trash2 size={13} /> Delete Column{isMultiCols ? 's' : ''} {colRangeLabel}
+                    </button>
+                  </>
+                );
+              })()}
             </div>
           </>,
           document.body
@@ -4352,7 +4476,7 @@ export function SpreadsheetView() {
               </button>
               <button
                 onClick={() => {
-                  updateSelectedRangeFormat({ v: '' });
+                  updateSelectedRangeFormat({ v: '', f: undefined });
                   setContextMenu(null);
                 }}
                 className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-stone-100 dark:hover:bg-zinc-800 text-left"
@@ -4608,7 +4732,7 @@ export function SpreadsheetView() {
                     <small className="text-zinc-400">Base text size for cells</small>
                   </span>
                   <select
-                    value={currentTab.defaultFontSize || 12}
+                    value={currentTab.defaultFontSize || 14}
                     onChange={(e) => updateTabSettings({ defaultFontSize: Number(e.target.value) })}
                     className="px-2 py-1 rounded-lg border border-stone-300 dark:border-zinc-700 bg-stone-50 dark:bg-zinc-900"
                   >

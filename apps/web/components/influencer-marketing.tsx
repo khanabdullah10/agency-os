@@ -512,6 +512,8 @@ export function InfluencerMarketingView() {
   const [newColWidth, setNewColWidth] = useState(140);
   const [removeColumnOpen, setRemoveColumnOpen] = useState(false);
   const [colToDelete, setColToDelete] = useState('');
+  const [selectedCols, setSelectedCols] = useState<string[]>([]);
+  const [colAnchor, setColAnchor] = useState<string | null>(null);
 
   // Undo / Redo history
   const [history, setHistory] = useState<WorkbookData[]>([]);
@@ -1295,6 +1297,147 @@ export function InfluencerMarketingView() {
     [selectedCell, updateCell, currentTab.isLocked]
   );
 
+  // Remove one or more columns from the workspace (exact column match, deletes all data & saves immediately)
+  const handleRemoveColumns = useCallback(
+    (colsToRemove: string[]) => {
+      const uniqueTargets = Array.from(new Set(colsToRemove.filter(Boolean)));
+      if (uniqueTargets.length === 0) return;
+
+      if (columns.length - uniqueTargets.length < 1) {
+        toast.error('Cannot remove the last remaining column');
+        return;
+      }
+
+      const removeSet = new Set(uniqueTargets);
+      const removedCols = columns.filter((c) => removeSet.has(c.col));
+      if (removedCols.length === 0) {
+        toast.error('Selected column(s) not found');
+        return;
+      }
+
+      const updatedColumns = columns.filter((c) => !removeSet.has(c.col));
+      setColumns(updatedColumns);
+
+      const updatedWb: WorkbookData = {
+        ...workbook,
+        columns: updatedColumns,
+        tabs: workbook.tabs.map((tab) => {
+          const updatedData: Record<string, CellFormat> = {};
+          Object.entries(tab.data).forEach(([key, val]) => {
+            const parsed = parseCellKey(key);
+            if (parsed && !removeSet.has(parsed.col)) {
+              updatedData[key] = val;
+            }
+          });
+          const updatedWidths: Record<string, number> = {};
+          Object.entries(tab.colWidths || {}).forEach(([colKey, w]) => {
+            if (!removeSet.has(colKey)) {
+              updatedWidths[colKey] = w;
+            }
+          });
+          return {
+            ...tab,
+            columns: updatedColumns,
+            colWidths: updatedWidths,
+            data: updatedData,
+          };
+        }),
+      };
+
+      pushState(updatedWb);
+      handleSave(updatedWb);
+      setSelectedCols([]);
+      setColAnchor(null);
+      const currentParsed = parseCellKey(selectedCell);
+      if (!currentParsed || removeSet.has(currentParsed.col)) {
+        setSelectedCell(`${updatedColumns[0].col}2`);
+      }
+      setRemoveColumnOpen(false);
+      toast.success(
+        removedCols.length === 1
+          ? `Removed column "${removedCols[0].label}" (${removedCols[0].col}) and its data`
+          : `Removed ${removedCols.length} columns (${removedCols.map((c) => c.col).join(', ')}) and their data`
+      );
+    },
+    [columns, workbook, pushState, handleSave, selectedCell]
+  );
+
+  const handleRemoveColumn = (colToRemove: string) => {
+    handleRemoveColumns([colToRemove]);
+  };
+
+  // Clear all data values in one or more columns (keeps headers intact & saves immediately)
+  const handleClearColumnsData = useCallback(
+    (colsToClear: string[]) => {
+      if (currentTab.isLocked) {
+        toast.error('Sheet is locked', { description: 'Unlock this sheet tab to clear column data.' });
+        return;
+      }
+      const clearSet = new Set(colsToClear.filter(Boolean));
+      if (clearSet.size === 0) return;
+
+      const updatedData: Record<string, CellFormat> = {};
+      Object.entries(currentTab.data).forEach(([key, val]) => {
+        const parsed = parseCellKey(key);
+        if (parsed && clearSet.has(parsed.col) && parsed.row >= 2) {
+          return;
+        }
+        updatedData[key] = val;
+      });
+
+      const updatedWb: WorkbookData = {
+        ...workbook,
+        tabs: workbook.tabs.map((tab) =>
+          tab.id === currentTab.id ? { ...tab, data: updatedData } : tab
+        ),
+      };
+
+      pushState(updatedWb);
+      handleSave(updatedWb);
+      toast.success(
+        clearSet.size === 1
+          ? `Cleared all data in column ${colsToClear[0]}`
+          : `Cleared all data in ${clearSet.size} columns (${colsToClear.join(', ')})`
+      );
+    },
+    [currentTab, workbook, pushState, handleSave]
+  );
+
+  // Copy selected columns as TSV (Excel / Google Sheets compatible)
+  const handleCopySelectedCols = useCallback(
+    async (colsToCopy: string[]) => {
+      if (colsToCopy.length === 0) return;
+      const ordered = columns.filter((c) => colsToCopy.includes(c.col));
+      if (ordered.length === 0) return;
+
+      const lines: string[] = [];
+      lines.push(ordered.map((c) => c.label).join('\t'));
+
+      let lastPopulatedRow = 1;
+      for (let r = 2; r <= currentTab.rowCount; r++) {
+        const hasVal = ordered.some((c) => String(currentTab.data[`${c.col}${r}`]?.v || '').trim() !== '');
+        if (hasVal) lastPopulatedRow = r;
+      }
+      for (let r = 2; r <= lastPopulatedRow; r++) {
+        lines.push(
+          ordered
+            .map((c) => String(currentTab.data[`${c.col}${r}`]?.v ?? ''))
+            .join('\t')
+        );
+      }
+
+      try {
+        await navigator.clipboard?.writeText(lines.join('\n'));
+      } catch {}
+      toast.success(
+        ordered.length === 1
+          ? `Copied column "${ordered[0].label}" (${ordered[0].col})`
+          : `Copied ${ordered.length} columns (${ordered.map((c) => c.col).join(', ')})`
+      );
+    },
+    [columns, currentTab]
+  );
+
   // Keyboard navigation & Shortcuts
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
@@ -1350,6 +1493,26 @@ export function InfluencerMarketingView() {
           setIsEditing(false);
         }
         return;
+      }
+
+      // Multi-column selection shortcuts (Ctrl+C copy, Delete clear data, Escape deselect)
+      if (selectedCols.length > 0) {
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
+          e.preventDefault();
+          handleCopySelectedCols(selectedCols);
+          return;
+        }
+        if (e.key === 'Delete' || e.key === 'Backspace') {
+          e.preventDefault();
+          handleClearColumnsData(selectedCols);
+          return;
+        }
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          setSelectedCols([]);
+          setColAnchor(null);
+          return;
+        }
       }
 
       // Hotkeys when not editing
@@ -1426,6 +1589,9 @@ export function InfluencerMarketingView() {
       rangeFilterOpen,
       deleteSheetOpen,
       managerModal,
+      selectedCols,
+      handleCopySelectedCols,
+      handleClearColumnsData,
     ]
   );
 
@@ -1662,45 +1828,6 @@ export function InfluencerMarketingView() {
     setAddColumnOpen(false);
     setNewColLabel('');
     toast.success(`Added column "${trimmed}" (${nextLetter})`);
-  };
-
-  // Remove a column from the workspace
-  const handleRemoveColumn = (colToRemove: string) => {
-    if (columns.length <= 1) {
-      toast.error('Cannot remove the last remaining column');
-      return;
-    }
-
-    const targetCol = columns.find((c) => c.col === colToRemove);
-    if (!targetCol) {
-      toast.error(`Column ${colToRemove} not found`);
-      return;
-    }
-
-    const updatedColumns = columns.filter((c) => c.col !== colToRemove);
-    setColumns(updatedColumns);
-
-    const updatedWb: WorkbookData = {
-      ...workbook,
-      columns: updatedColumns,
-      tabs: workbook.tabs.map((tab) => {
-        const updatedData: Record<string, CellFormat> = {};
-        Object.entries(tab.data).forEach(([key, val]) => {
-          if (!key.startsWith(colToRemove)) {
-            updatedData[key] = val;
-          }
-        });
-        return {
-          ...tab,
-          columns: updatedColumns,
-          data: updatedData,
-        };
-      }),
-    };
-
-    pushState(updatedWb);
-    setRemoveColumnOpen(false);
-    toast.success(`Removed column "${targetCol.label}" (${colToRemove})`);
   };
 
   // Add a new brand sheet tab
@@ -3313,25 +3440,89 @@ export function InfluencerMarketingView() {
         </div>
       )}
 
+      {/* 3c. MULTI-COLUMN SELECTION ACTION BAR */}
+      {selectedCols.length > 0 && (
+        <div
+          className={`px-3 py-1.5 border-b shrink-0 flex items-center justify-between gap-2 flex-wrap ${
+            isDark ? 'bg-indigo-950/40 border-indigo-500/30 text-indigo-200' : 'bg-indigo-50 border-indigo-200 text-indigo-900'
+          }`}
+        >
+          <div className="flex items-center gap-2 text-xs font-semibold">
+            <Columns size={13} className="text-indigo-400" />
+            <span>
+              {selectedCols.length === 1
+                ? `Column ${selectedCols[0]} selected`
+                : `${selectedCols.length} columns selected (${selectedCols.join(', ')})`}
+            </span>
+            <span className="hidden sm:inline text-[11px] font-normal opacity-75">
+              • Shift+click headers to select multiple columns
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <button
+              type="button"
+              onClick={() => handleCopySelectedCols(selectedCols)}
+              className={`px-2.5 py-1 rounded-md text-xs font-semibold border flex items-center gap-1 cursor-pointer ${
+                isDark ? 'border-indigo-500/40 bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-200' : 'border-indigo-300 bg-white hover:bg-indigo-100 text-indigo-800'
+              }`}
+              title="Copy selected columns (Ctrl+C)"
+            >
+              <Copy size={12} /> Copy
+            </button>
+            <button
+              type="button"
+              onClick={() => handleClearColumnsData(selectedCols)}
+              className={`px-2.5 py-1 rounded-md text-xs font-semibold border flex items-center gap-1 cursor-pointer ${
+                isDark ? 'border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 text-amber-200' : 'border-amber-300 bg-white hover:bg-amber-100 text-amber-800'
+              }`}
+              title="Clear all data values in selected columns (Delete)"
+            >
+              <X size={12} /> Clear Data
+            </button>
+            <button
+              type="button"
+              onClick={() => handleRemoveColumns(selectedCols)}
+              className={`px-2.5 py-1 rounded-md text-xs font-semibold border flex items-center gap-1 cursor-pointer ${
+                isDark ? 'border-rose-500/40 bg-rose-500/15 hover:bg-rose-500/25 text-rose-200' : 'border-rose-300 bg-white hover:bg-rose-100 text-rose-700'
+              }`}
+              title="Permanently delete selected columns and all their data"
+            >
+              <Trash2 size={12} /> Delete Col{selectedCols.length > 1 ? 's' : ''}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedCols([]);
+                setColAnchor(null);
+              }}
+              className="p-1 rounded-md hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer"
+              title="Clear column selection (Esc)"
+            >
+              <X size={13} />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* 4. SPREADSHEET GRID */}
       <div
         ref={gridContainerRef}
         className="grow min-h-0 overflow-x-auto overflow-y-auto relative select-none scrollbar-thin [contain:paint]"
         style={{ scrollbarGutter: 'stable', WebkitOverflowScrolling: 'touch' }}
       >
-        <table className="border-collapse table-fixed w-max text-xs">
+        <table className="sheet-table border-collapse table-fixed w-max text-[13.5px]">
           <thead>
             <tr className={`sticky top-0 z-20 ${isDark ? 'bg-[#181b24]' : 'bg-stone-100'}`}>
               {/* Corner Header Anchor */}
               <th
-                style={{ width: 48, minWidth: 48, maxWidth: 48 }}
+                style={{ width: 52, minWidth: 52, maxWidth: 52 }}
                 onClick={() => {
                   setSelectedCell('A2');
                   if (gridContainerRef.current) {
                     gridContainerRef.current.scrollTo({ left: 0, behavior: 'smooth' });
                   }
                 }}
-                className={`sticky top-0 left-0 z-30 h-8 border text-center font-mono text-xs font-bold select-none overflow-hidden cursor-pointer ${
+                className={`sticky top-0 left-0 z-30 h-9 border text-center font-mono text-xs font-bold select-none overflow-hidden cursor-pointer ${
                   isDark ? 'border-zinc-800 bg-[#161822] text-zinc-300' : 'border-stone-300 bg-stone-200 text-stone-700'
                 }`}
               >
@@ -3342,20 +3533,44 @@ export function InfluencerMarketingView() {
               {columns.map((field) => {
                 const col = field.col;
                 const width = currentTab.colWidths[col] || field.defaultWidth;
+                const isColMultiSelected = selectedCols.includes(col);
                 return (
                   <th
                     key={col}
                     style={{ width, minWidth: width, maxWidth: width }}
-                    onClick={() => setSelectedCell(`${col}2`)}
-                    className={`relative h-8 px-1.5 border text-center font-bold text-xs tracking-wider select-none group/col ${
-                      isDark
+                    onClick={(e) => {
+                      if (e.shiftKey) {
+                        const anchor = colAnchor || selectedCol || col;
+                        const aIdx = columns.findIndex((c) => c.col === anchor);
+                        const bIdx = columns.findIndex((c) => c.col === col);
+                        if (aIdx >= 0 && bIdx >= 0) {
+                          const lo = Math.min(aIdx, bIdx);
+                          const hi = Math.max(aIdx, bIdx);
+                          setSelectedCols(columns.slice(lo, hi + 1).map((c) => c.col));
+                        } else {
+                          setSelectedCols([col]);
+                        }
+                        if (!colAnchor) setColAnchor(anchor);
+                      } else {
+                        setSelectedCols([col]);
+                        setColAnchor(col);
+                      }
+                      setSelectedCell(`${col}2`);
+                    }}
+                    title="Click to select column • Shift+Click to select multiple columns"
+                    className={`relative h-9 px-2 border text-center font-bold text-[12.5px] tracking-wide select-none cursor-pointer group/col ${
+                      isColMultiSelected
+                        ? isDark
+                          ? 'border-indigo-500/70 bg-indigo-950/60 text-indigo-300 ring-1 ring-inset ring-indigo-500/50'
+                          : 'border-indigo-400 bg-indigo-100 text-indigo-800 ring-1 ring-inset ring-indigo-400/60'
+                        : isDark
                         ? 'border-zinc-800 bg-[#191c26] text-pink-400'
                         : 'border-stone-300 bg-stone-200 text-pink-700'
                     }`}
                   >
                     <div className="flex items-center justify-center gap-1">
                       <span>{field.label}</span>
-                      <span className="text-[10px] font-mono text-zinc-500 opacity-60">({col})</span>
+                      <span className="text-[11px] font-mono text-zinc-400 opacity-75">({col})</span>
                       <button
                         onClick={(e) => {
                           e.stopPropagation();
@@ -3439,14 +3654,14 @@ export function InfluencerMarketingView() {
                 <tr key={row} className="transition-colors">
                   {/* Sticky Row Number / Serial */}
                   <td
-                    style={{ width: 48, minWidth: 48, maxWidth: 48 }}
+                    style={{ width: 52, minWidth: 52, maxWidth: 52 }}
                     onClick={() => {
                       setSelectedCell(`A${row}`);
                       if (gridContainerRef.current && gridContainerRef.current.scrollLeft > 0 && gridContainerRef.current.scrollLeft < 200) {
                         gridContainerRef.current.scrollTo({ left: 0, behavior: 'smooth' });
                       }
                     }}
-                    className={`sticky left-0 z-10 h-8 border font-mono text-xs select-none group/row transition-colors cursor-pointer ${
+                    className={`sticky left-0 z-10 h-9 border font-mono text-xs select-none group/row transition-colors cursor-pointer ${
                       isDark
                         ? isRowSelected
                           ? 'border-pink-500/60 bg-pink-950/50 text-pink-300 font-bold'
@@ -3478,7 +3693,8 @@ export function InfluencerMarketingView() {
                     const cellKey = `${col}${row}`;
                     const cell = currentTab.data[cellKey];
                     const isSelected = selectedCell === cellKey;
-                    const isColSelected = selectedCell.startsWith(col);
+                    const isColSelected = selectedCols.includes(col) || parseCellKey(selectedCell)?.col === col;
+                    const isColMultiSelected = selectedCols.includes(col);
                     const isSearchMatch = searchQuery
                       ? String(cell?.v || '').toLowerCase().includes(searchQuery.toLowerCase())
                       : false;
@@ -3496,6 +3712,10 @@ export function InfluencerMarketingView() {
                           ...cellStyles,
                         }}
                         onClick={() => {
+                          if (selectedCols.length > 0) {
+                            setSelectedCols([]);
+                            setColAnchor(null);
+                          }
                           if (selectedCell !== cellKey) {
                             if (isEditing) commitEdit(editValue);
                             setSelectedCell(cellKey);
@@ -3522,13 +3742,17 @@ export function InfluencerMarketingView() {
                           setEditValue(String(cell?.v || ''));
                           setTimeout(() => cellInputRef.current?.focus({ preventScroll: true }), 10);
                         }}
-                        className={`relative h-8 px-2 border truncate whitespace-nowrap overflow-hidden text-xs transition-colors ${
+                        className={`relative h-9 px-2.5 border truncate whitespace-nowrap overflow-hidden text-[13.5px] leading-snug transition-colors ${
                           isDark ? 'border-zinc-800/80' : 'border-stone-200'
                         } ${
                           isSelected
                             ? isDark
                               ? 'ring-2 ring-pink-500 ring-inset bg-pink-500/10'
                               : 'ring-2 ring-pink-600 ring-inset bg-pink-50'
+                            : isColMultiSelected
+                            ? isDark
+                              ? 'bg-indigo-500/15 ring-1 ring-inset ring-indigo-500/25'
+                              : 'bg-indigo-100/60 ring-1 ring-inset ring-indigo-300/60'
                             : isColSelected
                             ? isDark
                               ? 'bg-zinc-900/40'
@@ -3547,7 +3771,7 @@ export function InfluencerMarketingView() {
                               if (e.key === 'Escape') setIsEditing(false);
                             }}
                             onBlur={() => commitEdit(editValue)}
-                            className="absolute inset-0 w-full h-full px-2 bg-transparent outline-hidden font-sans text-xs text-foreground z-10"
+                            className="absolute inset-0 w-full h-full px-2.5 bg-transparent outline-hidden font-sans text-[13.5px] text-foreground z-10"
                             autoFocus
                           />
                         ) : (

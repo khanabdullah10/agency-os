@@ -1,4 +1,4 @@
-@import "https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700;800;900&display=swap";
+@import "https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@400;500;600;700;800;900&display=swap";
 @import "tailwindcss";
 
 /* Configure Tailwind v4 class-based dark mode */
@@ -11,7 +11,7 @@
   --border-color: rgba(231, 229, 228, 0.9);
   --surface: #ffffff;
   --ink: #1c1917;
-  --muted: #78716c;
+  --muted: #57534e;
   --line: rgba(231, 229, 228, 0.9);
   --accent: #0284c7;
   --accent-hover: #0369a1;
@@ -27,7 +27,7 @@
   --border-color: rgba(39, 39, 42, 0.9);
   --surface: #141416;
   --ink: #f4f4f5;
-  --muted: #a1a1aa;
+  --muted: #b4b4bd;
   --line: rgba(39, 39, 42, 0.9);
   --accent: #00b4ff;
   --accent-hover: #38bdf8;
@@ -38,6 +38,11 @@
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
+  --font-sans: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --text-xs: 0.8125rem;
+  --text-xs--line-height: 1.45;
+  --text-sm: 0.90625rem;
+  --text-sm--line-height: 1.5;
 }
 
 * {
@@ -56,19 +61,22 @@ html, body {
   overflow-x: hidden;
   background: var(--background);
   color: var(--foreground);
-  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  font-size: 13px;
+  font-family: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
 }
 
 /* Typography */
 h1, h2, h3, h4, .brand-font {
-  font-family: 'Space Grotesk', system-ui, sans-serif;
+  font-family: 'Space Grotesk', 'Inter', system-ui, sans-serif;
 }
-h1 { font-size: 26px; font-weight: 700; letter-spacing: -0.025em; line-height: 1.25; color: var(--foreground); }
-h2 { font-size: 16px; font-weight: 700; letter-spacing: -0.02em; color: var(--foreground); }
-h3 { font-size: 14px; font-weight: 600; color: var(--foreground); }
-small { font-size: 11px; }
+h1 { font-size: 27px; font-weight: 700; letter-spacing: -0.025em; line-height: 1.25; color: var(--foreground); }
+h2 { font-size: 17px; font-weight: 700; letter-spacing: -0.02em; color: var(--foreground); }
+h3 { font-size: 15px; font-weight: 600; color: var(--foreground); }
+small { font-size: 12px; }
 
 @layer base {
   button, input, select, textarea { font: inherit; }
@@ -151,7 +159,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   padding: 8px 16px;
   white-space: nowrap;
   line-height: 1.4;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   transition: all 0.15s ease;
   min-height: 38px;
@@ -241,7 +249,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   background: #be123c;
 }
 .btn-sm {
-  font-size: 11px;
+  font-size: 12px;
   padding: 6px 12px;
   min-height: 32px;
   border-radius: 8px;
@@ -283,10 +291,10 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 }
 .text-link:hover { opacity: 0.8; }
 .text-button { padding: 0; text-align: left; color: inherit; }
-.muted { color: var(--muted); font-size: 12px; line-height: 1.6; }
+.muted { color: var(--muted); font-size: 13px; line-height: 1.6; }
 .full-width { grid-column: 1 / -1; }
 .eyebrow {
-  font-size: 10px;
+  font-size: 11px;
   letter-spacing: 0.12em;
   font-weight: 700;
   text-transform: uppercase;
@@ -339,8 +347,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   font-weight: 700;
   font-size: 14px;
 }
-.workspace-name strong { display: block; font-size: 11.5px; font-weight: 700; color: var(--foreground); }
-.workspace-name small { display: block; font-size: 9.5px; color: var(--muted); margin-top: 1px; }
+.workspace-name strong { display: block; font-size: 13px; font-weight: 700; color: var(--foreground); }
+.workspace-name small { display: block; font-size: 11px; color: var(--muted); margin-top: 1px; }
 .workspace-dot { width: 6px; height: 6px; background: #10b981; border-radius: 50%; margin-left: auto; box-shadow: 0 0 6px rgba(16, 185, 129, 0.4); }
 
 .sidebar nav {
@@ -352,9 +360,9 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 .nav-label {
   display: block;
   color: var(--muted);
-  font-size: 9px;
+  font-size: 10.5px;
   text-transform: uppercase;
-  letter-spacing: 0.12em;
+  letter-spacing: 0.1em;
   font-weight: 700;
   margin: 10px 12px 6px;
 }
@@ -366,7 +374,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   margin: 2px 0;
   border-radius: 10px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: 13.5px;
   font-weight: 500;
   line-height: 1.4;
   min-height: 38px;
@@ -434,8 +442,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 .profile:hover { background: rgba(0, 0, 0, 0.04); }
 .dark .profile:hover { background: rgba(255, 255, 255, 0.06); }
 .profile > span:nth-child(2) { flex: 1; min-width: 0; }
-.profile strong { font-size: 11px; display: block; font-weight: 700; color: var(--foreground); }
-.profile small { font-size: 9.5px; color: var(--muted); display: block; margin-top: 1px; }
+.profile strong { font-size: 12.5px; display: block; font-weight: 700; color: var(--foreground); }
+.profile small { font-size: 11px; color: var(--muted); display: block; margin-top: 1px; }
 
 /* Main Shell & Topbar */
 .main-shell {
@@ -560,14 +568,14 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   display: flex;
   align-items: center;
   gap: 10px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--muted);
 }
 .breadcrumbs strong {
   color: var(--foreground);
   font-weight: 700;
-  font-family: 'Space Grotesk', system-ui, sans-serif;
-  font-size: 13.5px;
+  font-family: 'Space Grotesk', 'Inter', system-ui, sans-serif;
+  font-size: 15px;
 }
 .topbar-right {
   display: flex;
@@ -579,7 +587,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   align-items: center;
   gap: 8px;
   text-align: left;
-  font-size: 11.5px;
+  font-size: 12.5px;
   color: var(--muted);
   width: 210px;
   border: 1px solid var(--border-color);
@@ -684,7 +692,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   justify-content: space-between;
   align-items: center;
   color: var(--muted);
-  font-size: 10px;
+  font-size: 11.5px;
   padding: 16px 32px;
   border-top: 1px solid var(--border-color);
   margin-top: 20px;
@@ -702,10 +710,10 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   margin-bottom: 24px;
 }
 .page-heading p {
-  font-size: 12px;
+  font-size: 13.5px;
   color: var(--muted);
   margin-top: 6px;
-  line-height: 1.5;
+  line-height: 1.55;
 }
 .heading-actions {
   display: flex;
@@ -782,7 +790,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   gap: 6px;
   border-radius: 9999px;
   padding: 3px 10px;
-  font-size: 10px;
+  font-size: 11px;
   line-height: 1.3;
   font-weight: 600;
   white-space: nowrap;
@@ -5079,5 +5087,33 @@ td small { font-size: 9.5px; color: var(--muted); display: block; margin-top: 3p
 .ios-standalone .sidebar {
   padding-top: max(20px, env(safe-area-inset-top, 0px)) !important;
   padding-bottom: max(20px, env(safe-area-inset-bottom, 0px)) !important;
+}
+
+/* Enhanced Spreadsheet Readability (All Sheets: Influencer, Master, Brand, Calendar) */
+.sheet-table {
+  font-family: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 13.5px;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.004em;
+}
+.sheet-table thead th {
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+.sheet-table tbody td {
+  font-size: 13.5px;
+  line-height: 1.45;
+  color: #18181b;
+}
+.dark .sheet-table tbody td {
+  color: #f4f4f5;
+}
+.sheet-table tbody td input,
+.sheet-table tbody td textarea {
+  font-family: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 13.5px;
+  line-height: 1.45;
 }
 
