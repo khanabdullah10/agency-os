@@ -227,6 +227,8 @@ interface SheetTab {
   data: Record<string, CellFormat>;
   columns?: SheetColumn[];
   isLocked?: boolean;
+  /** Row keys explicitly deleted from this sheet so Sync Sheets does not resurrect them here */
+  excludedKeys?: string[];
 }
 
 interface WorkbookData {
@@ -514,6 +516,8 @@ export function InfluencerMarketingView() {
   const [colToDelete, setColToDelete] = useState('');
   const [selectedCols, setSelectedCols] = useState<string[]>([]);
   const [colAnchor, setColAnchor] = useState<string | null>(null);
+  const [selectedRows, setSelectedRows] = useState<number[]>([]);
+  const [rowAnchor, setRowAnchor] = useState<number | null>(null);
 
   // Undo / Redo history
   const [history, setHistory] = useState<WorkbookData[]>([]);
@@ -823,11 +827,29 @@ export function InfluencerMarketingView() {
       const updatedTabs: SheetTab[] = [mTab];
 
       // Helper to build sheet data for a collaboration or brand tab
+      const rowKeyForSync = (r: Record<string, string>) =>
+        normalizeInfluencerKey(r['B'] || '', r['A'] || '', r['D'] || '');
+
+      const filterExcluded = (rows: Record<string, string>[], excluded?: string[]) => {
+        if (!excluded || excluded.length === 0) return rows;
+        const excludedSet = new Set(excluded);
+        return rows.filter((r) => {
+          const k = rowKeyForSync(r);
+          return !k || !excludedSet.has(k);
+        });
+      };
+
       const buildBrandTab = (
         tabId: string,
         bName: string,
         rowsForBrand: Record<string, string>[],
-        options?: { color?: string; headerBg?: string; headerColor?: string; isLocked?: boolean }
+        options?: {
+          color?: string;
+          headerBg?: string;
+          headerColor?: string;
+          isLocked?: boolean;
+          excludedKeys?: string[];
+        }
       ): SheetTab => {
         const hBg = options?.headerBg || '#fdf2f8';
         const hColor = options?.headerColor || '#be185d';
@@ -911,6 +933,7 @@ export function InfluencerMarketingView() {
           colWidths: mTab.colWidths,
           columns: activeCols,
           isLocked: options?.isLocked,
+          excludedKeys: options?.excludedKeys,
           data,
         };
       };
@@ -920,25 +943,52 @@ export function InfluencerMarketingView() {
         buildBrandTab(
           existingBarterTab?.id || BARTER_TAB_ID,
           existingBarterTab?.name || BARTER_TAB_NAME,
-          masterRows.filter((r) => isBarterRow(r)),
-          { color: '#d97706', headerBg: '#fffbeb', headerColor: '#b45309', isLocked: existingBarterTab?.isLocked }
+          filterExcluded(
+            masterRows.filter((r) => isBarterRow(r)),
+            existingBarterTab?.excludedKeys
+          ),
+          {
+            color: '#d97706',
+            headerBg: '#fffbeb',
+            headerColor: '#b45309',
+            isLocked: existingBarterTab?.isLocked,
+            excludedKeys: existingBarterTab?.excludedKeys,
+          }
         )
       );
       updatedTabs.push(
         buildBrandTab(
           existingPaidTab?.id || PAID_TAB_ID,
           existingPaidTab?.name || PAID_TAB_NAME,
-          masterRows.filter((r) => !isBarterRow(r)),
-          { color: '#be185d', headerBg: '#fdf2f8', headerColor: '#be185d', isLocked: existingPaidTab?.isLocked }
+          filterExcluded(
+            masterRows.filter((r) => !isBarterRow(r)),
+            existingPaidTab?.excludedKeys
+          ),
+          {
+            color: '#be185d',
+            headerBg: '#fdf2f8',
+            headerColor: '#be185d',
+            isLocked: existingPaidTab?.isLocked,
+            excludedKeys: existingPaidTab?.excludedKeys,
+          }
         )
       );
 
-      // Populate existing custom brand tabs with updated rows
+      // Populate existing custom brand tabs with updated rows (respecting sheet-local deletions)
       existingBrandTabs.forEach((bTab) => {
-        const rowsForThisBrand = masterRows.filter(
-          (r) => (r['K'] || '').toLowerCase().trim() === bTab.name.toLowerCase().trim()
+        const rowsForThisBrand = filterExcluded(
+          masterRows.filter(
+            (r) => (r['K'] || '').toLowerCase().trim() === bTab.name.toLowerCase().trim()
+          ),
+          bTab.excludedKeys
         );
-        updatedTabs.push(buildBrandTab(bTab.id, bTab.name, rowsForThisBrand, { color: bTab.color, isLocked: bTab.isLocked }));
+        updatedTabs.push(
+          buildBrandTab(bTab.id, bTab.name, rowsForThisBrand, {
+            color: bTab.color,
+            isLocked: bTab.isLocked,
+            excludedKeys: bTab.excludedKeys,
+          })
+        );
       });
 
       // Respect deleted brands so they are not resurrected automatically
@@ -1438,6 +1488,136 @@ export function InfluencerMarketingView() {
     [columns, currentTab]
   );
 
+  // Delete one or more rows ONLY from the currently open sheet (records excludedKeys on non-master tabs & saves immediately)
+  const handleDeleteRows = useCallback(
+    (rowsToRemove: number[]) => {
+      if (currentTab.isLocked) {
+        toast.error('Sheet is locked', { description: 'Unlock this sheet tab to delete rows.' });
+        return;
+      }
+      const uniqueRows = Array.from(new Set(rowsToRemove.filter((r) => r >= 2))).sort((a, b) => a - b);
+      if (uniqueRows.length === 0) {
+        toast.error('Cannot delete the header row');
+        return;
+      }
+      const removeSet = new Set(uniqueRows);
+
+      // Collect excludedKeys if deleting from a brand/collaboration sheet
+      let nextExcludedKeys = currentTab.excludedKeys ? [...currentTab.excludedKeys] : undefined;
+      if (currentTab.id !== masterTab.id) {
+        const keySet = new Set(currentTab.excludedKeys || []);
+        uniqueRows.forEach((r) => {
+          const rName = String(currentTab.data[`A${r}`]?.v || '').trim();
+          const rInsta = String(currentTab.data[`B${r}`]?.v || '').trim();
+          const rEmail = String(currentTab.data[`D${r}`]?.v || '').trim();
+          if (rName || rInsta || rEmail) {
+            const rk = normalizeInfluencerKey(rInsta, rName, rEmail);
+            if (rk) keySet.add(rk);
+          }
+        });
+        nextExcludedKeys = Array.from(keySet);
+      }
+
+      // Shift surviving rows up by the count of deleted rows strictly above them
+      const updatedData: Record<string, CellFormat> = {};
+      Object.entries(currentTab.data).forEach(([key, val]) => {
+        const parsed = parseCellKey(key);
+        if (!parsed) return;
+        if (removeSet.has(parsed.row)) return;
+        let shiftUp = 0;
+        for (const dr of uniqueRows) {
+          if (dr < parsed.row) shiftUp++;
+          else break;
+        }
+        const targetRow = parsed.row - shiftUp;
+        updatedData[`${parsed.col}${targetRow}`] = val;
+      });
+
+      const updatedTab: SheetTab = {
+        ...currentTab,
+        rowCount: Math.max(10, currentTab.rowCount - uniqueRows.length),
+        data: updatedData,
+        excludedKeys: nextExcludedKeys,
+      };
+
+      const nextWb: WorkbookData = {
+        ...workbook,
+        tabs: workbook.tabs.map((t) => (t.id === currentTab.id ? updatedTab : t)),
+      };
+
+      pushState(nextWb);
+      handleSave(nextWb);
+      setSelectedRows([]);
+      setRowAnchor(null);
+      const firstDel = uniqueRows[0];
+      setSelectedCell(`${selectedCol}${Math.max(2, firstDel - 1)}`);
+      toast.success(
+        uniqueRows.length === 1
+          ? `Deleted Row ${uniqueRows[0]} from "${currentTab.name}" only`
+          : `Deleted ${uniqueRows.length} rows (${uniqueRows[0]}–${uniqueRows[uniqueRows.length - 1]}) from "${currentTab.name}" only`
+      );
+    },
+    [currentTab, masterTab.id, workbook, pushState, handleSave, selectedCol]
+  );
+
+  // Clear all cell values in selected rows (keeps rows in place & saves immediately)
+  const handleClearRowsData = useCallback(
+    (rowsToClear: number[]) => {
+      if (currentTab.isLocked) {
+        toast.error('Sheet is locked', { description: 'Unlock this sheet tab to clear row data.' });
+        return;
+      }
+      const uniqueRows = Array.from(new Set(rowsToClear.filter((r) => r >= 2))).sort((a, b) => a - b);
+      if (uniqueRows.length === 0) return;
+      const clearSet = new Set(uniqueRows);
+
+      const updatedData: Record<string, CellFormat> = {};
+      Object.entries(currentTab.data).forEach(([key, val]) => {
+        const parsed = parseCellKey(key);
+        if (parsed && clearSet.has(parsed.row)) return;
+        updatedData[key] = val;
+      });
+
+      const nextWb: WorkbookData = {
+        ...workbook,
+        tabs: workbook.tabs.map((tab) =>
+          tab.id === currentTab.id ? { ...tab, data: updatedData } : tab
+        ),
+      };
+
+      pushState(nextWb);
+      handleSave(nextWb);
+      toast.success(
+        uniqueRows.length === 1
+          ? `Cleared data in Row ${uniqueRows[0]}`
+          : `Cleared data in ${uniqueRows.length} rows`
+      );
+    },
+    [currentTab, workbook, pushState, handleSave]
+  );
+
+  // Copy selected rows as TSV (Excel / Google Sheets compatible)
+  const handleCopySelectedRows = useCallback(
+    async (rowsToCopy: number[]) => {
+      const orderedRows = Array.from(new Set(rowsToCopy.filter((r) => r >= 2))).sort((a, b) => a - b);
+      if (orderedRows.length === 0) return;
+      const lines = orderedRows.map((r) =>
+        columns
+          .map((c) => String(currentTab.data[`${c.col}${r}`]?.v ?? ''))
+          .join('\t')
+      );
+      try {
+        await navigator.clipboard?.writeText(lines.join('\n'));
+      } catch {}
+      toast.success(
+        orderedRows.length === 1
+          ? `Copied Row ${orderedRows[0]}`
+          : `Copied ${orderedRows.length} rows (${orderedRows[0]}–${orderedRows[orderedRows.length - 1]})`
+      );
+    },
+    [columns, currentTab]
+  );
+
   // Keyboard navigation & Shortcuts
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
@@ -1495,6 +1675,30 @@ export function InfluencerMarketingView() {
         return;
       }
 
+      // Multi-row selection shortcuts (Ctrl+C copy, Delete clear data, Shift+Delete delete rows, Esc deselect)
+      if (selectedRows.length > 0) {
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
+          e.preventDefault();
+          handleCopySelectedRows(selectedRows);
+          return;
+        }
+        if (e.key === 'Delete' || e.key === 'Backspace') {
+          e.preventDefault();
+          if (e.shiftKey) {
+            handleDeleteRows(selectedRows);
+          } else {
+            handleClearRowsData(selectedRows);
+          }
+          return;
+        }
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          setSelectedRows([]);
+          setRowAnchor(null);
+          return;
+        }
+      }
+
       // Multi-column selection shortcuts (Ctrl+C copy, Delete clear data, Escape deselect)
       if (selectedCols.length > 0) {
         if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
@@ -1543,16 +1747,74 @@ export function InfluencerMarketingView() {
         setTimeout(() => cellInputRef.current?.focus({ preventScroll: true }), 10);
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
-        if (row > 2) setSelectedCell(`${col}${row - 1}`);
+        const nextRow = Math.max(2, row - 1);
+        if (e.shiftKey) {
+          const anchor = rowAnchor ?? row;
+          const lo = Math.min(anchor, nextRow);
+          const hi = Math.max(anchor, nextRow);
+          setSelectedCols([]);
+          setColAnchor(null);
+          setRowAnchor(anchor);
+          setSelectedRows(Array.from({ length: hi - lo + 1 }, (_, i) => lo + i));
+        } else if (selectedRows.length > 0) {
+          setSelectedRows([]);
+          setRowAnchor(null);
+        }
+        if (row > 2) setSelectedCell(`${col}${nextRow}`);
       } else if (e.key === 'ArrowDown') {
         e.preventDefault();
-        if (row < currentTab.rowCount) setSelectedCell(`${col}${row + 1}`);
+        const nextRow = Math.min(currentTab.rowCount, row + 1);
+        if (e.shiftKey) {
+          const anchor = rowAnchor ?? row;
+          const lo = Math.min(anchor, nextRow);
+          const hi = Math.max(anchor, nextRow);
+          setSelectedCols([]);
+          setColAnchor(null);
+          setRowAnchor(anchor);
+          setSelectedRows(Array.from({ length: hi - lo + 1 }, (_, i) => lo + i));
+        } else if (selectedRows.length > 0) {
+          setSelectedRows([]);
+          setRowAnchor(null);
+        }
+        if (row < currentTab.rowCount) setSelectedCell(`${col}${nextRow}`);
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault();
-        if (colIdx > 0) setSelectedCell(`${colLetter(colIdx - 1)}${row}`);
+        const nextIdx = Math.max(0, colIdx - 1);
+        if (e.shiftKey) {
+          const anchor = colAnchor || col;
+          const aIdx = columns.findIndex((c) => c.col === anchor);
+          if (aIdx >= 0) {
+            const lo = Math.min(aIdx, nextIdx);
+            const hi = Math.max(aIdx, nextIdx);
+            setSelectedRows([]);
+            setRowAnchor(null);
+            setColAnchor(anchor);
+            setSelectedCols(columns.slice(lo, hi + 1).map((c) => c.col));
+          }
+        } else if (selectedCols.length > 0) {
+          setSelectedCols([]);
+          setColAnchor(null);
+        }
+        if (colIdx > 0) setSelectedCell(`${colLetter(nextIdx)}${row}`);
       } else if (e.key === 'ArrowRight') {
         e.preventDefault();
-        if (colIdx < columns.length - 1) setSelectedCell(`${colLetter(colIdx + 1)}${row}`);
+        const nextIdx = Math.min(columns.length - 1, colIdx + 1);
+        if (e.shiftKey) {
+          const anchor = colAnchor || col;
+          const aIdx = columns.findIndex((c) => c.col === anchor);
+          if (aIdx >= 0) {
+            const lo = Math.min(aIdx, nextIdx);
+            const hi = Math.max(aIdx, nextIdx);
+            setSelectedRows([]);
+            setRowAnchor(null);
+            setColAnchor(anchor);
+            setSelectedCols(columns.slice(lo, hi + 1).map((c) => c.col));
+          }
+        } else if (selectedCols.length > 0) {
+          setSelectedCols([]);
+          setColAnchor(null);
+        }
+        if (colIdx < columns.length - 1) setSelectedCell(`${colLetter(nextIdx)}${row}`);
       } else if (e.key === 'Tab') {
         e.preventDefault();
         if (e.shiftKey) {
@@ -1590,8 +1852,14 @@ export function InfluencerMarketingView() {
       deleteSheetOpen,
       managerModal,
       selectedCols,
+      colAnchor,
+      selectedRows,
+      rowAnchor,
       handleCopySelectedCols,
       handleClearColumnsData,
+      handleCopySelectedRows,
+      handleClearRowsData,
+      handleDeleteRows,
     ]
   );
 
@@ -1712,12 +1980,12 @@ export function InfluencerMarketingView() {
         data: updatedData,
       };
 
-      const intermediateWb: WorkbookData = {
+      const nextWb: WorkbookData = {
         ...workbook,
         tabs: workbook.tabs.map((t) => (t.id === currentTab.id ? updatedTab : t)),
       };
-      const synchronizedWb = syncBrandSheets(intermediateWb);
-      pushState(synchronizedWb);
+      pushState(nextWb);
+      handleSave(nextWb);
       setSelectedCell(`A${newRow}`);
       setIsEditing(true);
       setEditValue('');
@@ -1727,8 +1995,12 @@ export function InfluencerMarketingView() {
     }
   };
 
-  // Delete row (shifts subsequent rows up by 1)
+  // Delete row ONLY from the currently open sheet (does not affect Master or other tabs)
   const handleDeleteRow = (targetRow?: number) => {
+    if (selectedRows.length > 1 && (targetRow === undefined || selectedRows.includes(targetRow))) {
+      handleDeleteRows(selectedRows);
+      return;
+    }
     if (currentTab.isLocked) {
       toast.error('Sheet is locked', { description: 'Unlock this sheet tab to delete rows.' });
       return;
@@ -1739,10 +2011,10 @@ export function InfluencerMarketingView() {
       return;
     }
 
-    const creatorName =
-      currentTab.data[`A${rowToDelete}`]?.v ||
-      currentTab.data[`B${rowToDelete}`]?.v ||
-      `Row ${rowToDelete}`;
+    const rowName = String(currentTab.data[`A${rowToDelete}`]?.v || '').trim();
+    const rowInsta = String(currentTab.data[`B${rowToDelete}`]?.v || '').trim();
+    const rowEmail = String(currentTab.data[`D${rowToDelete}`]?.v || '').trim();
+    const creatorName = rowName || rowInsta || `Row ${rowToDelete}`;
 
     const updatedData: Record<string, CellFormat> = {};
     Object.entries(currentTab.data).forEach(([key, val]) => {
@@ -1755,25 +2027,35 @@ export function InfluencerMarketingView() {
       }
     });
 
+    // If deleting from a brand/collaboration sheet, record the key so Sync Sheets won't bring it back here
+    let nextExcludedKeys = currentTab.excludedKeys;
+    if (currentTab.id !== masterTab.id && (rowName || rowInsta || rowEmail)) {
+      const rowKey = normalizeInfluencerKey(rowInsta, rowName, rowEmail);
+      if (rowKey) {
+        nextExcludedKeys = Array.from(new Set([...(currentTab.excludedKeys || []), rowKey]));
+      }
+    }
+
     const updatedTab: SheetTab = {
       ...currentTab,
       rowCount: Math.max(10, currentTab.rowCount - 1),
       data: updatedData,
+      excludedKeys: nextExcludedKeys,
     };
 
-    const intermediateWb: WorkbookData = {
+    const nextWb: WorkbookData = {
       ...workbook,
       tabs: workbook.tabs.map((t) => (t.id === currentTab.id ? updatedTab : t)),
     };
 
-    const synchronizedWb = syncBrandSheets(intermediateWb);
-    pushState(synchronizedWb);
+    pushState(nextWb);
+    handleSave(nextWb);
 
     if (selectedRow >= rowToDelete && selectedRow > 2) {
       setSelectedCell(`${selectedCol}${selectedRow - 1}`);
     }
 
-    toast.success(`Deleted Row ${rowToDelete} (${creatorName})`);
+    toast.success(`Deleted ${creatorName} from "${currentTab.name}" only`);
   };
 
   // Add a new column to the workspace
@@ -3440,6 +3722,70 @@ export function InfluencerMarketingView() {
         </div>
       )}
 
+      {/* 3b2. MULTI-ROW SELECTION ACTION BAR */}
+      {selectedRows.length > 0 && (
+        <div
+          className={`px-3 py-1.5 border-b shrink-0 flex items-center justify-between gap-2 flex-wrap ${
+            isDark ? 'bg-pink-950/40 border-pink-500/30 text-pink-200' : 'bg-pink-50 border-pink-200 text-pink-900'
+          }`}
+        >
+          <div className="flex items-center gap-2 text-xs font-semibold">
+            <Rows size={13} className="text-pink-400" />
+            <span>
+              {selectedRows.length === 1
+                ? `Row ${selectedRows[0]} selected`
+                : `${selectedRows.length} rows selected (${Math.min(...selectedRows)}–${Math.max(...selectedRows)})`}
+            </span>
+            <span className="hidden sm:inline text-[11px] font-normal opacity-75">
+              • Shift+click row # or Shift+↑/↓ to select multiple rows
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <button
+              type="button"
+              onClick={() => handleCopySelectedRows(selectedRows)}
+              className={`px-2.5 py-1 rounded-md text-xs font-semibold border flex items-center gap-1 cursor-pointer ${
+                isDark ? 'border-pink-500/40 bg-pink-500/15 hover:bg-pink-500/25 text-pink-200' : 'border-pink-300 bg-white hover:bg-pink-100 text-pink-800'
+              }`}
+              title="Copy selected rows (Ctrl+C)"
+            >
+              <Copy size={12} /> Copy
+            </button>
+            <button
+              type="button"
+              onClick={() => handleClearRowsData(selectedRows)}
+              className={`px-2.5 py-1 rounded-md text-xs font-semibold border flex items-center gap-1 cursor-pointer ${
+                isDark ? 'border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 text-amber-200' : 'border-amber-300 bg-white hover:bg-amber-100 text-amber-800'
+              }`}
+              title="Clear all data in selected rows (Delete)"
+            >
+              <X size={12} /> Clear Data
+            </button>
+            <button
+              type="button"
+              onClick={() => handleDeleteRows(selectedRows)}
+              className={`px-2.5 py-1 rounded-md text-xs font-semibold border flex items-center gap-1 cursor-pointer ${
+                isDark ? 'border-rose-500/40 bg-rose-500/15 hover:bg-rose-500/25 text-rose-200' : 'border-rose-300 bg-white hover:bg-rose-100 text-rose-700'
+              }`}
+              title="Delete selected rows from this sheet only (Shift+Delete)"
+            >
+              <Trash2 size={12} /> Delete Row{selectedRows.length > 1 ? 's' : ''}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedRows([]);
+                setRowAnchor(null);
+              }}
+              className="p-1 rounded-md hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer"
+              title="Clear row selection (Esc)"
+            >
+              <X size={13} />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* 3c. MULTI-COLUMN SELECTION ACTION BAR */}
       {selectedCols.length > 0 && (
         <div
@@ -3539,6 +3885,9 @@ export function InfluencerMarketingView() {
                     key={col}
                     style={{ width, minWidth: width, maxWidth: width }}
                     onClick={(e) => {
+                      window.getSelection()?.removeAllRanges();
+                      setSelectedRows([]);
+                      setRowAnchor(null);
                       if (e.shiftKey) {
                         const anchor = colAnchor || selectedCol || col;
                         const aIdx = columns.findIndex((c) => c.col === anchor);
@@ -3648,19 +3997,37 @@ export function InfluencerMarketingView() {
                 if (maxStory !== null && (storyVal === null || storyVal > maxStory)) return null;
               }
 
-              const isRowSelected = selectedCell.replace(/^[A-Z]+/, '') === String(row);
+              const isRowMultiSelected = selectedRows.includes(row);
+              const isRowSelected = isRowMultiSelected || selectedCell.replace(/^[A-Z]+/, '') === String(row);
 
               return (
                 <tr key={row} className="transition-colors">
                   {/* Sticky Row Number / Serial */}
                   <td
                     style={{ width: 52, minWidth: 52, maxWidth: 52 }}
-                    onClick={() => {
+                    onMouseDown={(e) => {
+                      if (e.shiftKey) e.preventDefault();
+                    }}
+                    onClick={(e) => {
+                      window.getSelection()?.removeAllRanges();
+                      setSelectedCols([]);
+                      setColAnchor(null);
+                      if (e.shiftKey) {
+                        const anchor = rowAnchor ?? (parseCellKey(selectedCell)?.row || row);
+                        const lo = Math.max(2, Math.min(anchor, row));
+                        const hi = Math.max(anchor, row);
+                        setSelectedRows(Array.from({ length: hi - lo + 1 }, (_, i) => lo + i));
+                        if (rowAnchor === null) setRowAnchor(anchor);
+                      } else {
+                        setSelectedRows([row]);
+                        setRowAnchor(row);
+                      }
                       setSelectedCell(`A${row}`);
                       if (gridContainerRef.current && gridContainerRef.current.scrollLeft > 0 && gridContainerRef.current.scrollLeft < 200) {
                         gridContainerRef.current.scrollTo({ left: 0, behavior: 'smooth' });
                       }
                     }}
+                    title="Click to select row • Shift+Click to select multiple rows"
                     className={`sticky left-0 z-10 h-9 border font-mono text-xs select-none group/row transition-colors cursor-pointer ${
                       isDark
                         ? isRowSelected
@@ -3711,10 +4078,26 @@ export function InfluencerMarketingView() {
                           maxWidth: width,
                           ...cellStyles,
                         }}
-                        onClick={() => {
+                        onClick={(e) => {
+                          if (e.shiftKey) {
+                            window.getSelection()?.removeAllRanges();
+                            const anchorRow = rowAnchor ?? (parseCellKey(selectedCell)?.row || row);
+                            const lo = Math.max(2, Math.min(anchorRow, row));
+                            const hi = Math.max(anchorRow, row);
+                            setSelectedCols([]);
+                            setColAnchor(null);
+                            setRowAnchor(anchorRow);
+                            setSelectedRows(Array.from({ length: hi - lo + 1 }, (_, i) => lo + i));
+                            setSelectedCell(cellKey);
+                            return;
+                          }
                           if (selectedCols.length > 0) {
                             setSelectedCols([]);
                             setColAnchor(null);
+                          }
+                          if (selectedRows.length > 0) {
+                            setSelectedRows([]);
+                            setRowAnchor(null);
                           }
                           if (selectedCell !== cellKey) {
                             if (isEditing) commitEdit(editValue);
@@ -3749,6 +4132,10 @@ export function InfluencerMarketingView() {
                             ? isDark
                               ? 'ring-2 ring-pink-500 ring-inset bg-pink-500/10'
                               : 'ring-2 ring-pink-600 ring-inset bg-pink-50'
+                            : isRowMultiSelected
+                            ? isDark
+                              ? 'bg-pink-500/15 ring-1 ring-inset ring-pink-500/25'
+                              : 'bg-pink-100/65 ring-1 ring-inset ring-pink-300/60'
                             : isColMultiSelected
                             ? isDark
                               ? 'bg-indigo-500/15 ring-1 ring-inset ring-indigo-500/25'

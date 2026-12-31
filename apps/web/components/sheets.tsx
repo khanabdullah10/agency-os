@@ -1497,28 +1497,57 @@ export function SpreadsheetView() {
     toast.success(`Duplicated row ${row}`);
   };
 
-  const handleDeleteRow = (targetRowNum?: number) => {
+  const handleDeleteRows = (startRow: number, endRow: number) => {
     if (currentTab.isLocked) {
       toast.error('Sheet is locked');
       return;
     }
-    const row = targetRowNum ?? parseCellCoord(selectedCell).row;
+    const lo = Math.max(2, Math.min(startRow, endRow));
+    const hi = Math.min(currentTab.rowCount, Math.max(startRow, endRow));
+    const removeCount = hi - lo + 1;
+    if (removeCount <= 0) {
+      toast.error('Cannot delete header row');
+      return;
+    }
+
     const newData: Record<string, CellFormat> = {};
     Object.entries(currentTab.data).forEach(([key, val]) => {
       const p = parseCellCoord(key);
-      if (p.row < row) {
+      if (p.row < lo) {
         newData[key] = val;
-      } else if (p.row > row) {
-        newData[`${p.col}${p.row - 1}`] = val;
+      } else if (p.row > hi) {
+        newData[`${p.col}${p.row - removeCount}`] = val;
       }
     });
+    const nextRowCount = Math.max(10, currentTab.rowCount - removeCount);
     const newTabs = workbook.tabs.map((tab) =>
       tab.id === currentTab.id
-        ? { ...tab, rowCount: Math.max(10, tab.rowCount - 1), data: newData }
+        ? { ...tab, rowCount: nextRowCount, data: newData }
         : tab
     );
-    pushState({ ...workbook, tabs: newTabs });
-    toast.success(`Row ${row} deleted`);
+    const nextWb = { ...workbook, tabs: newTabs };
+    pushState(nextWb);
+    handleSave(nextWb, title, true);
+    const safeRow = Math.min(lo, nextRowCount);
+    setSelectedCell(`A${safeRow}`);
+    toast.success(
+      removeCount === 1
+        ? `Row ${lo} deleted`
+        : `Deleted ${removeCount} rows (${lo}–${hi})`
+    );
+  };
+
+  const handleDeleteRow = (targetRowNum?: number) => {
+    if (
+      selectionRange.endRow > selectionRange.startRow &&
+      (targetRowNum === undefined ||
+        (targetRowNum >= selectionRange.startRow && targetRowNum <= selectionRange.endRow))
+    ) {
+      handleDeleteRows(selectionRange.startRow, selectionRange.endRow);
+      return;
+    }
+    const row = targetRowNum ?? parseCellCoord(selectedCell).row;
+    handleDeleteRows(row, row);
   };
 
   // Column operations (Insert, Delete, Sort, AutoFit, Wrap)
@@ -3183,6 +3212,111 @@ export function SpreadsheetView() {
         )}
       </div>
 
+      {/* 3b. MULTI-ROW / MULTI-COLUMN / RANGE SELECTION ACTION BAR */}
+      {(selectionRange.endRow > selectionRange.startRow || selectionRange.endCol > selectionRange.startCol) && (() => {
+        const isFullRows =
+          selectionRange.startCol === 0 && selectionRange.endCol === currentTab.colCount - 1;
+        const isFullCols =
+          selectionRange.startRow === 1 && selectionRange.endRow === currentTab.rowCount;
+        const rowCountSel = selectionRange.endRow - selectionRange.startRow + 1;
+        const colCountSel = selectionRange.endCol - selectionRange.startCol + 1;
+        const colRangeLabel = `${colLetter(selectionRange.startCol)}:${colLetter(selectionRange.endCol)}`;
+        return (
+          <div
+            className={`px-3 py-1.5 border-b shrink-0 flex items-center justify-between gap-2 flex-wrap ${
+              isDark
+                ? 'bg-emerald-950/35 border-emerald-500/30 text-emerald-200'
+                : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+            }`}
+          >
+            <div className="flex items-center gap-2 text-xs font-semibold">
+              <Grid3x3 size={13} className="text-emerald-400" />
+              <span>
+                {isFullRows && !isFullCols
+                  ? `${rowCountSel} row${rowCountSel > 1 ? 's' : ''} selected (${selectionRange.startRow}–${selectionRange.endRow})`
+                  : isFullCols && !isFullRows
+                  ? `${colCountSel} column${colCountSel > 1 ? 's' : ''} selected (${colRangeLabel})`
+                  : `Range ${formatRangeRef(selectionRange)} selected (${rowCountSel}×${colCountSel})`}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <button
+                type="button"
+                onClick={() => handleCopyRange(false)}
+                className={`px-2.5 py-1 rounded-md text-xs font-semibold border flex items-center gap-1 cursor-pointer ${
+                  isDark
+                    ? 'border-emerald-500/40 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-200'
+                    : 'border-emerald-300 bg-white hover:bg-emerald-100 text-emerald-800'
+                }`}
+                title="Copy selection (Ctrl+C)"
+              >
+                <Copy size={12} /> Copy
+              </button>
+              <button
+                type="button"
+                onClick={() => handleCopyRange(true)}
+                className={`px-2.5 py-1 rounded-md text-xs font-semibold border flex items-center gap-1 cursor-pointer ${
+                  isDark
+                    ? 'border-zinc-600 bg-zinc-800 hover:bg-zinc-700 text-zinc-200'
+                    : 'border-stone-300 bg-white hover:bg-stone-100 text-stone-700'
+                }`}
+                title="Cut selection (Ctrl+X)"
+              >
+                <Scissors size={12} /> Cut
+              </button>
+              <button
+                type="button"
+                onClick={() => updateSelectedRangeFormat({ v: '', f: undefined })}
+                className={`px-2.5 py-1 rounded-md text-xs font-semibold border flex items-center gap-1 cursor-pointer ${
+                  isDark
+                    ? 'border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 text-amber-200'
+                    : 'border-amber-300 bg-white hover:bg-amber-100 text-amber-800'
+                }`}
+                title="Clear cell values (Delete)"
+              >
+                <X size={12} /> Clear Data
+              </button>
+              {isFullRows && !isFullCols && (
+                <button
+                  type="button"
+                  onClick={() => handleDeleteRows(selectionRange.startRow, selectionRange.endRow)}
+                  className={`px-2.5 py-1 rounded-md text-xs font-semibold border flex items-center gap-1 cursor-pointer ${
+                    isDark
+                      ? 'border-rose-500/40 bg-rose-500/15 hover:bg-rose-500/25 text-rose-200'
+                      : 'border-rose-300 bg-white hover:bg-rose-100 text-rose-700'
+                  }`}
+                  title="Delete selected rows"
+                >
+                  <Trash2 size={12} /> Delete Row{rowCountSel > 1 ? 's' : ''}
+                </button>
+              )}
+              {isFullCols && !isFullRows && (
+                <button
+                  type="button"
+                  onClick={() => handleDeleteColumns(selectionRange.startCol, selectionRange.endCol)}
+                  className={`px-2.5 py-1 rounded-md text-xs font-semibold border flex items-center gap-1 cursor-pointer ${
+                    isDark
+                      ? 'border-rose-500/40 bg-rose-500/15 hover:bg-rose-500/25 text-rose-200'
+                      : 'border-rose-300 bg-white hover:bg-rose-100 text-rose-700'
+                  }`}
+                  title="Delete selected columns"
+                >
+                  <Trash2 size={12} /> Delete Col{colCountSel > 1 ? 's' : ''}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setSelectedCell(`${colLetter(selectionRange.startCol)}${Math.max(1, selectionRange.startRow)}`)}
+                className="p-1 rounded-md hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer"
+                title="Collapse selection"
+              >
+                <X size={13} />
+              </button>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* 4. THE SPREADSHEET GRID */}
       <div
         ref={gridContainerRef}
@@ -3226,7 +3360,11 @@ export function SpreadsheetView() {
                         maxWidth: width,
                         ...(isFrozenCol ? { left: 44 } : {}),
                       }}
+                      onMouseDown={(e) => {
+                        if (e.shiftKey) e.preventDefault();
+                      }}
                       onClick={(e) => {
+                        window.getSelection()?.removeAllRanges();
                         if (e.shiftKey) {
                           const anchorCol = parseCellCoord(selectionAnchor).col;
                           setSelectionAnchor(`${anchorCol}1`);
@@ -3324,13 +3462,38 @@ export function SpreadsheetView() {
                     {/* Row Number with Row Height Resizer */}
                     <td
                       style={{ width: 44, minWidth: 44, maxWidth: 44 }}
+                      onMouseDown={(e) => {
+                        if (e.shiftKey) e.preventDefault();
+                      }}
                       onClick={(e) => {
+                        window.getSelection()?.removeAllRanges();
                         if (e.shiftKey) {
+                          const anchorRow = parseCellCoord(selectionAnchor).row;
+                          setSelectionAnchor(`A${anchorRow}`);
                           setSelectionFocus(`${colLetter(currentTab.colCount - 1)}${row}`);
                         } else {
                           setSelectionAnchor(`A${row}`);
                           setSelectionFocus(`${colLetter(currentTab.colCount - 1)}${row}`);
                         }
+                      }}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        const insideMulti =
+                          selectionRange.endRow > selectionRange.startRow &&
+                          row >= selectionRange.startRow &&
+                          row <= selectionRange.endRow;
+                        if (!insideMulti) {
+                          setSelectionAnchor(`A${row}`);
+                          setSelectionFocus(`${colLetter(currentTab.colCount - 1)}${row}`);
+                        }
+                        setContextMenu({
+                          cellKey: `A${row}`,
+                          col: 'A',
+                          row,
+                          top: Math.min(e.clientY, window.innerHeight - 340),
+                          left: Math.min(e.clientX, window.innerWidth - 220),
+                        });
                       }}
                       className={`relative sticky left-0 ${isFrozenHeaderRow ? 'z-30' : 'z-20'} ${defaultRowMinHeightClass} border text-center font-mono text-[11px] cursor-pointer transition-colors ${
                         isDark
@@ -4518,7 +4681,12 @@ export function SpreadsheetView() {
                 }}
                 className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-rose-500/15 text-rose-500 text-left"
               >
-                <Trash2 size={13} /> Delete Row {contextMenu.row}
+                <Trash2 size={13} />{' '}
+                {selectionRange.endRow > selectionRange.startRow &&
+                contextMenu.row >= selectionRange.startRow &&
+                contextMenu.row <= selectionRange.endRow
+                  ? `Delete Rows ${selectionRange.startRow}–${selectionRange.endRow}`
+                  : `Delete Row ${contextMenu.row}`}
               </button>
               <div className="h-px bg-stone-200 dark:bg-zinc-800 my-1" />
               <button
